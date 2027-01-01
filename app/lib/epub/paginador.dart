@@ -1,0 +1,251 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:material_ui/material_ui.dart';
+
+import 'modelo.dart';
+
+/// Tudo que muda a divisão do texto em páginas.
+class EstiloTexto {
+  const EstiloTexto({required this.tamanho, required this.espacamento, required this.cor, required this.coluna});
+  final double tamanho;
+  final double espacamento;
+  final Color cor;
+  final Size coluna;
+
+  @override
+  bool operator ==(Object other) =>
+      other is EstiloTexto && other.tamanho == tamanho && other.espacamento == espacamento && other.cor == cor && other.coluna == coluna;
+  @override
+  int get hashCode => Object.hash(tamanho, espacamento, cor, coluna);
+}
+
+/// Pedaço de um bloco dentro da coluna.
+class Fatia {
+  const Fatia.texto(TextPainter this.pintor, this.x, this.y, this.topo, this.altura) : imagem = null, largura = 0;
+  const Fatia.imagem(File this.imagem, this.x, this.y, this.largura, this.altura) : pintor = null, topo = 0;
+
+  final TextPainter? pintor;
+  final File? imagem;
+  final double x;
+  final double y;
+
+  /// Altura, dentro do texto do bloco, em que a fatia começa.
+  final double topo;
+  final double altura;
+  final double largura;
+}
+
+class Coluna {
+  Coluna(this.ini);
+  final int ini;
+  late int fim;
+  final fatias = <Fatia>[];
+  final texto = StringBuffer();
+}
+
+class SecaoPaginada {
+  SecaoPaginada(this.colunas, this._pintores);
+  final List<Coluna> colunas;
+  final List<TextPainter> _pintores;
+
+  int colunaDe(int pos) {
+    var r = 0;
+    for (var i = 1; i < colunas.length; i++) {
+      if (colunas[i].ini <= pos) r = i;
+    }
+    return r;
+  }
+
+  void descartar() {
+    for (final p in _pintores) {
+      p.dispose();
+    }
+  }
+}
+
+const _escalaTitulo = [1.0, 1.5, 1.35, 1.2, 1.1, 1.05, 1.0];
+
+/// Divide os blocos de uma seção em colunas do tamanho da tela, quebrando só entre linhas.
+/// Trabalha em pedaços curtos para não travar a tela em aparelhos simples. Null = cancelado.
+Future<SecaoPaginada?> paginar(List<Bloco> blocos, EstiloTexto e, Directory pasta, {bool Function()? cancelado}) async {
+  final largura = e.coluna.width, altura = e.coluna.height;
+  final colunas = <Coluna>[Coluna(blocos.first.ini)];
+  final pintores = <TextPainter>[];
+  final linhaBase = e.tamanho * e.espacamento;
+  var y = 0.0;
+  final relogio = Stopwatch()..start();
+
+  void novaColuna(int ini) {
+    colunas.last.fim = ini;
+    colunas.add(Coluna(ini));
+    y = 0;
+  }
+
+  for (final b in blocos) {
+    if (relogio.elapsedMilliseconds > 8) {
+      await Future<void>.delayed(Duration.zero);
+      if (cancelado?.call() ?? false) {
+        SecaoPaginada(colunas, pintores).descartar();
+        return null;
+      }
+      relogio.reset();
+    }
+    final antes = y == 0
+        ? 0.0
+        : switch (b.tipo) {
+            TipoBloco.titulo => e.tamanho * 1.4,
+            TipoBloco.separador || TipoBloco.imagem => e.tamanho,
+            TipoBloco.item => e.tamanho * 0.35,
+            _ => e.tamanho * 0.6,
+          };
+
+    if (b.tipo == TipoBloco.imagem) {
+      final f = [1.0, largura / b.largura, altura / b.altura].reduce(min);
+      // Imagem grande só é reduzida; pequena fica no tamanho original.
+      final w = b.largura * f, h = b.altura * f;
+      if (y > 0 && y + antes + h > altura) {
+        novaColuna(b.ini);
+      } else {
+        y += antes;
+      }
+      colunas.last.fatias.add(Fatia.imagem(File('${pasta.path}/${b.imagem}'), (largura - w) / 2, y, w, h));
+      y += h;
+      continue;
+    }
+
+    final recuo = switch (b.tipo) {
+      TipoBloco.citacao || TipoBloco.item => min(b.nivel, 4) * e.tamanho * 1.1,
+      _ => 0.0,
+    };
+    final titulo = b.tipo == TipoBloco.titulo;
+    final tam = e.tamanho * (titulo ? _escalaTitulo[b.nivel.clamp(0, 6)] : b.escala);
+    final entrelinha = titulo ? 1.3 : e.espacamento;
+    final base = TextStyle(
+      fontSize: tam,
+      height: entrelinha,
+      color: e.cor,
+      fontFamily: b.tipo == TipoBloco.pre ? 'monospace' : 'serif',
+      fontWeight: titulo ? FontWeight.w700 : FontWeight.w400,
+      fontStyle: FontStyle.normal,
+    );
+    final pintor = TextPainter(
+      text: TextSpan(style: base, children: _spans(b, tam)),
+      textDirection: TextDirection.ltr,
+      textAlign: switch (b.alinhamento) {
+        Alinhamento.centro => TextAlign.center,
+        Alinhamento.direita => TextAlign.right,
+        Alinhamento.normal => titulo || b.tipo == TipoBloco.pre ? TextAlign.left : TextAlign.justify,
+      },
+      // Linhas todas da mesma altura, mesmo com sobrescrito ou emoji no meio.
+      strutStyle: StrutStyle(fontSize: tam, height: entrelinha, fontFamily: 'serif', forceStrutHeight: true),
+    )..layout(minWidth: largura - recuo, maxWidth: largura - recuo);
+    pintores.add(pintor);
+
+    // As linhas são todas iguais (strut forçado). A altura de computeLineMetrics vem arredondada e,
+    // somada num parágrafo longo, cortaria o texto no meio de uma linha.
+    final nLinhas = pintor.computeLineMetrics().length;
+    final h = pintor.height / nLinhas;
+    // Título não fica sozinho no pé da página.
+    final reserva = titulo ? pintor.height + linhaBase * 2 : h;
+    if (y > 0 && y + antes + reserva > altura) {
+      novaColuna(b.ini);
+    } else {
+      y += antes;
+    }
+
+    var topo = 0.0; // começo da fatia atual
+    var acumulado = 0.0;
+    var iniFatia = 0;
+    void fatiar(int fimTexto) {
+      if (acumulado <= topo) return;
+      colunas.last.fatias.add(Fatia.texto(pintor, recuo, y, topo, acumulado - topo));
+      colunas.last.texto.writeln(b.texto.substring(iniFatia, fimTexto));
+      y += acumulado - topo;
+      topo = acumulado;
+      iniFatia = fimTexto;
+    }
+
+    for (var n = 0; n < nLinhas; n++) {
+      // 0,5 de folga: soma de alturas quebradas pode passar por um fio.
+      if (acumulado > topo && y + (acumulado - topo) + h > altura + 0.5) {
+        final p = pintor.getPositionForOffset(Offset(0, acumulado + h / 2));
+        final corte = max(iniFatia, pintor.getLineBoundary(p).start);
+        fatiar(corte);
+        novaColuna(b.ini + corte);
+      }
+      acumulado = (n + 1) * h;
+    }
+    fatiar(b.texto.length);
+  }
+  colunas.last.fim = blocos.last.fim;
+  return SecaoPaginada(colunas, pintores);
+}
+
+List<TextSpan> _spans(Bloco b, double tam) {
+  final r = <TextSpan>[];
+  var i = 0;
+  for (final t in b.trechos) {
+    if (t.ini > i) r.add(TextSpan(text: b.texto.substring(i, t.ini)));
+    r.add(TextSpan(
+      text: b.texto.substring(t.ini, t.fim),
+      style: TextStyle(
+        fontWeight: t.estilo & Trecho.negrito != 0 ? FontWeight.w700 : null,
+        fontStyle: t.estilo & Trecho.italico != 0 ? FontStyle.italic : null,
+        fontSize: t.estilo & Trecho.pequeno != 0 ? tam * 0.72 : null,
+      ),
+    ));
+    i = t.fim;
+  }
+  if (i < b.texto.length) r.add(TextSpan(text: b.texto.substring(i)));
+  return r;
+}
+
+/// Desenha uma coluna já dividida.
+class ColunaTexto extends StatelessWidget {
+  const ColunaTexto(this.coluna, {super.key});
+  final Coluna coluna;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        label: coluna.texto.toString(),
+        child: Stack(children: [
+          Positioned.fill(child: CustomPaint(painter: _PintorColuna(coluna))),
+          for (final f in coluna.fatias)
+            if (f.imagem != null)
+              Positioned(
+                left: f.x,
+                top: f.y,
+                width: f.largura,
+                height: f.altura,
+                child: Image.file(
+                  f.imagem!,
+                  fit: BoxFit.contain,
+                  cacheWidth: max(1, (f.largura * MediaQuery.devicePixelRatioOf(context)).round()),
+                  errorBuilder: (_, _, _) => const Center(child: Icon(Icons.broken_image_outlined)),
+                ),
+              ),
+        ]),
+      );
+}
+
+class _PintorColuna extends CustomPainter {
+  _PintorColuna(this.coluna);
+  final Coluna coluna;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final f in coluna.fatias) {
+      final p = f.pintor;
+      if (p == null) continue;
+      canvas.save();
+      canvas.clipRect(Rect.fromLTWH(-20, f.y, size.width + 40, f.altura));
+      p.paint(canvas, Offset(f.x, f.y - f.topo));
+      canvas.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PintorColuna o) => o.coluna != coluna;
+}

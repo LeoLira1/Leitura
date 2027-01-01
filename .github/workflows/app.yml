@@ -1,0 +1,77 @@
+# Testa e gera o APK em push de qualquer branch. Só a branch main publica em Releases
+# (link fixo: .../releases/download/app-latest/Leitura.apk), e só se existir o secret APK_CHAVE.
+name: App Android (APK)
+
+on:
+  push:
+    paths:
+      - "app/**"
+      - ".github/workflows/app.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: app-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.1"
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+      # APK_CHAVE = "senha:chave em base64". Sem ela o APK sairia com chave temporária e não
+      # atualizaria por cima do anterior, por isso ele é gerado (para testar) mas não é publicado.
+      - name: Chave de assinatura
+        id: chave
+        env:
+          APK_CHAVE: ${{ secrets.APK_CHAVE }}
+        run: |
+          if [ -z "$APK_CHAVE" ]; then
+            echo "::warning::Falta o secret APK_CHAVE: o APK foi testado, mas não será publicado."
+            exit 0
+          fi
+          APK_CHAVE=$(printf '%s' "$APK_CHAVE" | tr -d ' \r\n')
+          SENHA="${APK_CHAVE%%:*}"
+          echo "::add-mask::$SENHA"
+          printf '%s' "${APK_CHAVE#*:}" | base64 -d > android/app/leitura.jks
+          keytool -list -keystore android/app/leitura.jks -storepass "$SENHA" -alias leitura > /dev/null \
+            || { echo "::error::O secret APK_CHAVE está incompleto. Copie o texto inteiro de novo."; exit 1; }
+          echo "APK_SENHA=$SENHA" >> "$GITHUB_ENV"
+          echo "pronta=sim" >> "$GITHUB_OUTPUT"
+
+      - name: Gerar APK
+        run: flutter build apk --release --target-platform android-arm,android-arm64 --build-number=${{ github.run_number }}
+
+      - name: Publicar em Releases
+        if: steps.chave.outputs.pronta == 'sim' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk Leitura.apk
+          gh release delete app-latest --yes --cleanup-tag || true
+          gh release create app-latest Leitura.apk \
+            --title "App Leitura — build ${{ github.run_number }}" \
+            --notes "Baixe o Leitura.apk abaixo e instale por cima da versão anterior (os livros ficam)." \
+            --target "${{ github.sha }}" \
+            --latest

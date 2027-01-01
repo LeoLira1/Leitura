@@ -1,0 +1,433 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../dados/estante.dart';
+import '../epub/modelo.dart';
+import '../epub/paginador.dart';
+import 'barras.dart';
+import 'tela_acesa.dart';
+import 'tela_sumario.dart';
+import 'tema.dart';
+
+class LeitorEpub extends StatefulWidget {
+  const LeitorEpub({super.key, required this.estante, required this.livro});
+  final Estante estante;
+  final Livro livro;
+
+  @override
+  State<LeitorEpub> createState() => LeitorEpubState();
+}
+
+class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, TelaAcesa {
+  late final _pasta = widget.estante.pastaDe(widget.livro.id);
+  AjustesLeitura get _aj => widget.estante.ajustes;
+
+  IndiceEpub? _indice;
+  String? _erro;
+
+  /// Onde a pessoa está. Só muda ao virar a página ou pular: trocar a letra não mexe nela.
+  late int posicao = widget.livro.pos;
+  bool _barras = false;
+
+  EstiloTexto? _estilo;
+  int _porTela = 1;
+
+  /// Seções já divididas com o estilo atual (a da tela e as vizinhas).
+  final _prontas = <int, SecaoPaginada>{};
+  final _emPreparo = <int, Future<SecaoPaginada?>>{};
+  int _geracao = 0;
+
+  /// Página com a letra antiga: fica na tela até a nova divisão ficar pronta, para não piscar em branco.
+  ({SecaoPaginada secao, int inicio, Size coluna})? _anterior;
+  bool _virando = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_abrir());
+  }
+
+  Future<void> _abrir() async {
+    try {
+      final i = await widget.estante.indiceDe(widget.livro);
+      if (!mounted) return;
+      posicao = posicao.clamp(0, i.total - 1);
+      widget.livro.abertoEm = DateTime.now();
+      widget.estante.salvarEmBreve();
+      setState(() => _indice = i);
+    } catch (e) {
+      if (mounted) setState(() => _erro = e is ErroLivro ? e.mensagem : 'Não consegui abrir este livro.');
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) unawaited(widget.estante.salvarAgora());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _geracao++;
+    for (final s in [..._prontas.values, ?_anterior?.secao]) {
+      s.descartar();
+    }
+    unawaited(widget.estante.salvarAgora());
+    super.dispose();
+  }
+
+  // ── Divisão em páginas ───────────────────────────────────────────────────
+
+  void _usarEstilo(EstiloTexto e, int porTela) {
+    if (e == _estilo && porTela == _porTela) return;
+    final atual = _indice!.secaoDe(posicao);
+    final s = _prontas[atual];
+    if (s != null) {
+      _soltarAnterior();
+      _prontas.remove(atual);
+      _anterior = (secao: s, inicio: _inicioDaTela(s), coluna: _estilo!.coluna);
+    }
+    _porTela = porTela;
+    _estilo = e;
+    _geracao++;
+    _soltar(_prontas.keys.toList());
+    _emPreparo.clear();
+  }
+
+  void _soltarAnterior() {
+    final a = _anterior;
+    _anterior = null;
+    if (a != null) _descartar([a.secao]);
+  }
+
+  void _soltar(List<int> secoes) => _descartar([for (final n in secoes) ?_prontas.remove(n)]);
+
+  void _descartar(List<SecaoPaginada> velhas) {
+    if (velhas.isEmpty) return;
+    // Só descarta depois do quadro: a tela ainda pode estar desenhando com elas.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final s in velhas) {
+        s.descartar();
+      }
+    });
+  }
+
+  Future<SecaoPaginada?> _preparar(int n) {
+    final pronta = _prontas[n];
+    if (pronta != null) return Future.value(pronta);
+    return _emPreparo.putIfAbsent(n, () async {
+      final g = _geracao;
+      try {
+        final blocos = await widget.estante.secaoDe(widget.livro, n);
+        if (g != _geracao) return null;
+        final s = await paginar(blocos, _estilo!, _pasta, cancelado: () => g != _geracao);
+        if (s == null) return null;
+        if (g != _geracao) {
+          s.descartar();
+          return null;
+        }
+        _prontas[n] = s;
+        if (mounted) setState(() {});
+        return s;
+      } catch (_) {
+        if (mounted && g == _geracao) setState(() => _erro = 'Não consegui mostrar esta parte do livro.');
+        return null;
+      } finally {
+        if (g == _geracao) unawaited(_emPreparo.remove(n));
+      }
+    });
+  }
+
+  /// Primeira coluna da tela atual.
+  int _inicioDaTela(SecaoPaginada s) => s.colunaDe(posicao) ~/ _porTela * _porTela;
+
+  void _irPara(int pos) {
+    final i = _indice!;
+    posicao = pos.clamp(0, i.total - 1);
+    final n = i.secaoDe(posicao);
+    _soltarAnterior();
+    _soltar(_prontas.keys.where((k) => (k - n).abs() > 1).toList());
+    setState(() {});
+  }
+
+  /// Guarda a posição quando a tela é mostrada. Na última página, o livro fica em 100%.
+  void _registrar(SecaoPaginada s, int inicio) {
+    final l = widget.livro;
+    final ultima = s.colunas[min(inicio + _porTela, s.colunas.length) - 1];
+    final p = ultima.fim >= _indice!.total ? 1.0 : posicao / _indice!.total;
+    if (l.pos == posicao && l.progresso == p) return;
+    l
+      ..pos = posicao
+      ..progresso = p;
+    widget.estante.salvarEmBreve();
+  }
+
+  Future<void> virar(int sentido) async {
+    final i = _indice;
+    if (i == null || _virando || _estilo == null) return;
+    _virando = true;
+    try {
+      final n = i.secaoDe(posicao);
+      final s = await _preparar(n);
+      if (s == null || !mounted) return;
+      final alvo = _inicioDaTela(s) + sentido * _porTela;
+      if (alvo >= 0 && alvo < s.colunas.length) {
+        _irPara(s.colunas[alvo].ini);
+      } else if (sentido > 0 && n + 1 < i.secoes.length) {
+        _irPara(i.secoes[n + 1].ini);
+      } else if (sentido < 0 && n > 0) {
+        final a = await _preparar(n - 1);
+        if (a == null || !mounted) return;
+        _irPara(a.colunas[(a.colunas.length - 1) ~/ _porTela * _porTela].ini);
+      }
+    } finally {
+      _virando = false;
+    }
+  }
+
+  // ── Interface ────────────────────────────────────────────────────────────
+
+  Future<void> _abrirSumario() async {
+    final i = _indice!;
+    final item = await Navigator.push<ItemSumario>(
+      context,
+      MaterialPageRoute(builder: (_) => TelaSumario(indice: i, atual: i.itemAtual(posicao))),
+    );
+    tocou();
+    if (item != null && mounted) {
+      _barras = false;
+      _irPara(item.pos);
+    }
+  }
+
+  Future<void> _abrirAparencia() async {
+    setState(() => _barras = false);
+    await showModalBottomSheet<void>(
+      context: context,
+      barrierColor: Colors.transparent, // dá para ver a página mudando
+      isScrollControlled: true,
+      builder: (_) => _PainelAparencia(ajustes: _aj, aoMudar: () {
+        tocou();
+        setState(() {});
+        widget.estante.salvarEmBreve();
+      }),
+    );
+  }
+
+  void _toque(TapUpDetails d, double largura) {
+    if (_barras) {
+      setState(() => _barras = false);
+    } else if (d.localPosition.dx < largura * 0.28) {
+      unawaited(virar(-1));
+    } else if (d.localPosition.dx > largura * 0.72) {
+      unawaited(virar(1));
+    } else {
+      setState(() => _barras = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cores = papelDe(_aj.tema);
+    final i = _indice;
+    return Listener(
+      onPointerDown: (_) => tocou(),
+      child: Scaffold(
+        backgroundColor: cores.papel,
+        resizeToAvoidBottomInset: false,
+        body: _erro != null
+            ? _Erro(_erro!, cores.tinta)
+            : i == null
+                ? Center(child: CircularProgressIndicator(color: cores.apagado))
+                : LayoutBuilder(builder: (c, t) => _pagina(c, t.biggest, i)),
+      ),
+    );
+  }
+
+  Widget _pagina(BuildContext context, Size tela, IndiceEpub i) {
+    final cores = papelDe(_aj.tema);
+    final m = MediaQuery.viewPaddingOf(context);
+    // Tablet deitado: duas colunas, como um livro aberto. Coluna nunca fica larga demais para ler.
+    final duas = tela.width >= 840 && tela.width > tela.height;
+    const rodape = 34.0, vao = 56.0;
+    final lateral = tela.width < 600 ? 22.0 : 48.0;
+    final util = tela.width - m.left - m.right - lateral * 2;
+    final coluna = Size(
+      (duas ? (util - vao) / 2 : util).clamp(120, 640).floorToDouble(),
+      max(120, tela.height - m.top - m.bottom - 24 - rodape).floorToDouble(),
+    );
+    _usarEstilo(EstiloTexto(tamanho: _aj.tamanho, espacamento: _aj.espacamento, cor: cores.tinta, coluna: coluna), duas ? 2 : 1);
+
+    final n = i.secaoDe(posicao);
+    final s = _prontas[n];
+    Widget colunas(SecaoPaginada s, int ini) => Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            for (var k = 0; k < _porTela; k++) ...[
+              if (k > 0) const SizedBox(width: vao),
+              SizedBox.fromSize(
+                size: coluna,
+                child: ini + k < s.colunas.length ? ColunaTexto(s.colunas[ini + k], key: ValueKey(s.colunas[ini + k].ini)) : null,
+              ),
+            ],
+          ],
+        );
+
+    final Widget corpo;
+    if (s == null) {
+      unawaited(_preparar(n));
+      final a = _anterior;
+      corpo = a != null && a.coluna == coluna ? colunas(a.secao, a.inicio) : const SizedBox.expand();
+    } else {
+      _soltarAnterior();
+      final ini = _inicioDaTela(s);
+      _registrar(s, ini);
+      // Deixa as vizinhas prontas para virar sem espera.
+      if (n + 1 < i.secoes.length && ini + _porTela * 3 >= s.colunas.length) unawaited(_preparar(n + 1));
+      if (n > 0 && ini < _porTela * 3) unawaited(_preparar(n - 1));
+      corpo = colunas(s, ini);
+    }
+
+    final paginas = (i.total / caracteresPorPagina).ceil();
+    final posicaoTexto = 'Página ${posicao ~/ caracteresPorPagina + 1} de $paginas';
+    final cap = i.itemAtual(posicao);
+    return Stack(children: [
+      Positioned.fill(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (d) => _toque(d, tela.width),
+          onHorizontalDragEnd: (d) {
+            final v = d.primaryVelocity ?? 0;
+            if (v.abs() > 120) unawaited(virar(v < 0 ? 1 : -1));
+          },
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(m.left, m.top + 24, m.right, m.bottom),
+            child: Column(children: [
+              SizedBox(height: coluna.height, child: RepaintBoundary(child: corpo)),
+              Expanded(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: lateral),
+                  child: Row(children: [
+                    Expanded(child: Text(posicaoTexto, style: TextStyle(fontSize: 12, color: cores.apagado))),
+                    Text(porcento(widget.livro.progresso), style: TextStyle(fontSize: 12, color: cores.apagado)),
+                  ]),
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ),
+      Positioned.fill(
+        child: BarrasLeitor(
+          visiveis: _barras,
+          titulo: widget.livro.titulo,
+          acoes: [
+            IconButton(tooltip: 'Sumário', icon: const Icon(Icons.format_list_bulleted), onPressed: _abrirSumario),
+            IconButton(tooltip: 'Letra e cores', icon: const Icon(Icons.text_fields), onPressed: _abrirAparencia),
+          ],
+          rodape: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            if (cap >= 0) Text(i.sumario[cap].titulo, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            LinearProgressIndicator(value: widget.livro.progresso, minHeight: 4, borderRadius: BorderRadius.circular(2), backgroundColor: Cores.borda),
+            const SizedBox(height: 8),
+            Text('$posicaoTexto  ·  ${porcento(widget.livro.progresso)}', style: const TextStyle(fontSize: 13, color: Cores.suave)),
+          ]),
+        ),
+      ),
+    ]);
+  }
+}
+
+class _Erro extends StatelessWidget {
+  const _Erro(this.texto, this.cor);
+  final String texto;
+  final Color cor;
+  @override
+  Widget build(BuildContext context) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(texto, textAlign: TextAlign.center, style: TextStyle(color: cor, fontSize: 16)),
+            const SizedBox(height: 20),
+            FilledButton(onPressed: () => Navigator.maybePop(context), child: const Text('Voltar à estante')),
+          ]),
+        ),
+      );
+}
+
+class _PainelAparencia extends StatefulWidget {
+  const _PainelAparencia({required this.ajustes, required this.aoMudar});
+  final AjustesLeitura ajustes;
+  final VoidCallback aoMudar;
+  @override
+  State<_PainelAparencia> createState() => _PainelAparenciaState();
+}
+
+class _PainelAparenciaState extends State<_PainelAparencia> {
+  void _mudar(VoidCallback f) {
+    setState(f);
+    widget.aoMudar();
+  }
+
+  Widget _linha(String nome, String valor, {required VoidCallback? menos, required VoidCallback? mais}) => Row(children: [
+        Expanded(child: Text(nome)),
+        IconButton.filledTonal(tooltip: 'Diminuir ${nome.toLowerCase()}', onPressed: menos, icon: const Icon(Icons.remove)),
+        SizedBox(width: 56, child: Text(valor, textAlign: TextAlign.center)),
+        IconButton.filledTonal(tooltip: 'Aumentar ${nome.toLowerCase()}', onPressed: mais, icon: const Icon(Icons.add)),
+      ]);
+
+  @override
+  Widget build(BuildContext context) {
+    final a = widget.ajustes;
+    double arred(double v) => (v * 10).round() / 10;
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          _linha(
+            'Tamanho da letra',
+            '${a.tamanho.round()}',
+            menos: a.tamanho <= AjustesLeitura.tamanhoMin ? null : () => _mudar(() => a.tamanho--),
+            mais: a.tamanho >= AjustesLeitura.tamanhoMax ? null : () => _mudar(() => a.tamanho++),
+          ),
+          const SizedBox(height: 10),
+          _linha(
+            'Espaçamento',
+            a.espacamento.toStringAsFixed(1).replaceAll('.', ','),
+            menos: a.espacamento <= AjustesLeitura.espacamentoMin ? null : () => _mudar(() => a.espacamento = arred(a.espacamento - 0.1)),
+            mais: a.espacamento >= AjustesLeitura.espacamentoMax ? null : () => _mudar(() => a.espacamento = arred(a.espacamento + 0.1)),
+          ),
+          const SizedBox(height: 18),
+          Row(children: [
+            for (final t in TemaLeitura.values) ...[
+              if (t != TemaLeitura.values.first) const SizedBox(width: 10),
+              Expanded(
+                child: Semantics(
+                  button: true,
+                  selected: a.tema == t,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () => _mudar(() => a.tema = t),
+                    child: Container(
+                      height: 52,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: papelDe(t).papel,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(width: 2, color: a.tema == t ? Cores.ambar : Cores.borda),
+                      ),
+                      child: Text(papelDe(t).nome, style: TextStyle(color: papelDe(t).tinta, fontWeight: FontWeight.w600)),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ]),
+        ]),
+      ),
+    );
+  }
+}
