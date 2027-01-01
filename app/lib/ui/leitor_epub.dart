@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../dados/cronometro.dart';
 import '../dados/estante.dart';
 import '../epub/modelo.dart';
 import '../epub/paginador.dart';
@@ -48,7 +49,6 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     unawaited(_abrir());
   }
 
@@ -57,8 +57,11 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
       final i = await widget.estante.indiceDe(widget.livro);
       if (!mounted) return;
       posicao = posicao.clamp(0, i.total - 1);
-      widget.livro.abertoEm = DateTime.now();
+      widget.livro
+        ..total = i.total
+        ..abertoEm = DateTime.now();
       widget.estante.salvarEmBreve();
+      cronometro = Cronometro(widget.estante, widget.livro);
       setState(() => _indice = i);
     } catch (e) {
       if (mounted) setState(() => _erro = e is ErroLivro ? e.mensagem : 'Não consegui abrir este livro.');
@@ -67,12 +70,12 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
     if (state != AppLifecycleState.resumed) unawaited(widget.estante.salvarAgora());
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     _geracao++;
     for (final s in [..._prontas.values, ?_anterior?.secao]) {
       s.descartar();
@@ -160,13 +163,24 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
   /// Guarda a posição quando a tela é mostrada. Na última página, o livro fica em 100%.
   void _registrar(SecaoPaginada s, int inicio) {
     final l = widget.livro;
+    final proxima = inicio + _porTela;
+    final secao = _indice!.secaoDe(posicao);
+    final fim = proxima < s.colunas.length
+        ? s.colunas[proxima].ini
+        : secao + 1 < _indice!.secoes.length
+            ? _indice!.secoes[secao + 1].ini
+            : _indice!.total;
     final ultima = s.colunas[min(inicio + _porTela, s.colunas.length) - 1];
     final p = ultima.fim >= _indice!.total ? 1.0 : posicao / _indice!.total;
-    if (l.pos == posicao && l.progresso == p) return;
-    l
-      ..pos = posicao
-      ..progresso = p;
-    widget.estante.salvarEmBreve();
+    if (l.pos != posicao || l.progresso != p) {
+      l
+        ..pos = posicao
+        ..progresso = p;
+      widget.estante.salvarEmBreve();
+    }
+    // Fora do desenho da tela: o cronômetro pode avisar outras telas.
+    final (ini, pos) = (s.colunas[inicio].ini, posicao);
+    scheduleMicrotask(() => cronometro?.mostrou(ini, fim, pos));
   }
 
   Future<void> virar(int sentido) async {

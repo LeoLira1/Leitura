@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Só para o login e para sincronizar o registro de leitura. Os livros não saem do aparelho. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="Leitura"
         android:allowBackup="false"

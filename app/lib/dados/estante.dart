@@ -6,11 +6,13 @@ import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:pdfrx/pdfrx.dart';
 
 import '../epub/conversor.dart';
 import '../epub/modelo.dart';
+import 'arquivo_json.dart';
+import 'cronometro.dart';
+import 'registro.dart';
 
 enum TipoLivro { epub, pdf }
 
@@ -28,6 +30,7 @@ class Livro {
   int total;
   final DateTime adicionadoEm;
   DateTime? abertoEm;
+  DateTime? terminadoEm;
 
   /// EPUB: caractere em que a leitura parou. PDF: página (começa em 1).
   int pos = 0;
@@ -45,9 +48,23 @@ class Livro {
         'total': total,
         'adicionado_em': adicionadoEm.toIso8601String(),
         'aberto_em': abertoEm?.toIso8601String(),
+        'terminado_em': terminadoEm?.toIso8601String(),
         'pos': pos,
         'progresso': progresso,
         'vista_pdf': vistaPdf,
+      };
+
+  /// O que o registro de leitura guarda do livro. O arquivo nunca sai do aparelho.
+  Map<String, dynamic> paraServidor() => {
+        'id': id,
+        'titulo': titulo.trim().isEmpty ? 'Sem título' : titulo,
+        'autor': autor,
+        'tipo': tipo.name,
+        'total': total,
+        'pos': pos,
+        'progresso': progresso.clamp(0.0, 1.0),
+        'aberto_em': abertoEm == null ? null : quandoDe(brasilia(abertoEm!)),
+        'terminado_em': terminadoEm == null ? null : quandoDe(brasilia(terminadoEm!)),
       };
 
   static Livro fromJson(Map<String, dynamic> j) => Livro(
@@ -60,6 +77,7 @@ class Livro {
         adicionadoEm: DateTime.parse(j['adicionado_em'] as String),
       )
         ..abertoEm = DateTime.tryParse('${j['aberto_em']}')
+        ..terminadoEm = DateTime.tryParse('${j['terminado_em']}')
         ..pos = j['pos'] as int? ?? 0
         ..progresso = (j['progresso'] as num?)?.toDouble() ?? 0
         ..vistaPdf = (j['vista_pdf'] as List?)?.map((e) => (e as num).toDouble()).toList();
@@ -86,30 +104,31 @@ class AjustesLeitura {
 
 /// Livros e ajustes guardados só no aparelho: um JSON e uma pasta por livro.
 class Estante extends ChangeNotifier {
-  Estante._(this.raiz);
+  Estante._(this.raiz, this.registro);
 
   final Directory raiz;
+  final Registro registro;
+
+  /// Medindo o livro aberto agora.
+  Cronometro? cronometro;
   final livros = <Livro>[];
   final ajustes = AjustesLeitura();
 
-  File get _arquivo => File('${raiz.path}/estante.json');
+  late final _arquivo = ArquivoJson(
+    File('${raiz.path}/estante.json'),
+    () => {'livros': livros.map((l) => l.toJson()).toList(), 'ajustes': ajustes.toJson()},
+  );
   Directory pastaDe(String id) => Directory('${raiz.path}/livros/$id');
   File arquivoDe(Livro l) => File('${pastaDe(l.id).path}/livro.${l.tipo.name}');
   File? capaDe(Livro l) => l.capa == null ? null : File('${pastaDe(l.id).path}/${l.capa}');
 
-  static Future<Estante> abrir({Directory? pasta}) async {
-    final e = Estante._(pasta ?? await getApplicationSupportDirectory());
-    await Directory('${e.raiz.path}/livros').create(recursive: true);
-    if (await e._arquivo.exists()) {
-      try {
-        final j = jsonDecode(await e._arquivo.readAsString()) as Map<String, dynamic>;
-        e.livros.addAll((j['livros'] as List).map((x) => Livro.fromJson(x as Map<String, dynamic>)));
-        e.ajustes.carregar(j['ajustes'] as Map<String, dynamic>?);
-      } catch (_) {
-        // Arquivo corrompido: guarda uma cópia e começa do zero.
-        await e._arquivo.copy('${e._arquivo.path}.corrompido');
-      }
-    }
+  static Future<Estante> abrir(Directory pasta, {DateTime Function()? relogio}) async {
+    await Directory('${pasta.path}/livros').create(recursive: true);
+    final e = Estante._(pasta, await Registro.abrir(pasta, relogio: relogio));
+    await e._arquivo.ler((j) {
+      e.livros.addAll((j['livros'] as List).map((x) => Livro.fromJson(x as Map<String, dynamic>)));
+      e.ajustes.carregar(j['ajustes'] as Map<String, dynamic>?);
+    });
     // Restos de uma importação interrompida.
     await for (final d in Directory('${e.raiz.path}/livros').list()) {
       if (d.path.endsWith('.tmp')) await d.delete(recursive: true);
@@ -117,31 +136,8 @@ class Estante extends ChangeNotifier {
     return e;
   }
 
-  Future<void> _fila = Future.value();
-
-  /// Grava em arquivo temporário e troca: se o celular desligar no meio, o anterior continua inteiro.
-  Future<void> salvar() {
-    final proximo = _fila.then((_) async {
-      final tmp = File('${_arquivo.path}.tmp');
-      await tmp.writeAsString(jsonEncode({'livros': livros.map((l) => l.toJson()).toList(), 'ajustes': ajustes.toJson()}), flush: true);
-      await tmp.rename(_arquivo.path);
-    });
-    _fila = proximo.catchError((_) {});
-    return proximo;
-  }
-
-  Timer? _espera;
-
-  /// Salva logo depois da última mudança, sem gravar a cada toque.
-  void salvarEmBreve() {
-    _espera?.cancel();
-    _espera = Timer(const Duration(milliseconds: 600), salvar);
-  }
-
-  Future<void> salvarAgora() {
-    _espera?.cancel();
-    return salvar();
-  }
+  void salvarEmBreve() => _arquivo.salvarEmBreve();
+  Future<void> salvarAgora() => _arquivo.salvar();
 
   void mudou() => notifyListeners();
 
@@ -196,7 +192,7 @@ class Estante extends ChangeNotifier {
       if (await destino.exists()) await destino.delete(recursive: true);
       await pasta.rename(destino.path);
       livros.add(livro);
-      await salvar();
+      await salvarAgora();
       notifyListeners();
       return livro;
     } catch (_) {
@@ -249,7 +245,7 @@ class Estante extends ChangeNotifier {
 
   Future<void> remover(Livro l) async {
     livros.remove(l);
-    await salvar();
+    await salvarAgora();
     notifyListeners();
     final d = pastaDe(l.id);
     if (await d.exists()) await d.delete(recursive: true);

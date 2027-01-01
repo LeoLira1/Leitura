@@ -4,10 +4,13 @@ import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:leitura/dados/conta.dart';
 import 'package:leitura/dados/estante.dart';
 import 'package:leitura/main.dart';
 import 'package:leitura/ui/leitor_epub.dart';
 import 'package:leitura/ui/leitor_pdf.dart';
+import 'package:leitura/ui/tela_entrada.dart';
+import 'package:leitura/ui/tela_estante.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'apoio.dart';
@@ -21,6 +24,15 @@ Future<void> passar(WidgetTester t, [int vezes = 8]) async {
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
     await t.pump(const Duration(milliseconds: 100));
   }
+}
+
+/// Espera algo aparecer: abrir e gravar arquivos leva várias idas ao disco.
+Future<void> ate(WidgetTester t, Finder f) async {
+  for (var i = 0; i < 60 && f.evaluate().isEmpty; i++) {
+    await passar(t, 1);
+  }
+  await passar(t, 4);
+  expect(f, findsWidgets);
 }
 
 /// Com FOTOS=pasta, grava a tela em PNG para conferir o visual.
@@ -39,9 +51,15 @@ void main() {
   late Directory tmp;
   late Estante e;
   late Livro livro;
+  late ApiFalsa api;
+
+  /// Relógio do registro: nos testes, o tempo de tela não é o tempo de verdade.
+  late DateTime hora;
   setUpAll(carregarFontes);
   setUp(() {
     tmp = Directory.systemTemp.createTempSync('leitura');
+    api = ApiFalsa();
+    hora = DateTime.utc(2027, 1, 13, 15); // quarta, 12:00 em Brasília
     // O leitor de PDF pergunta ao Android onde fica a pasta temporária.
     TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('plugins.flutter.io/path_provider'),
@@ -50,18 +68,28 @@ void main() {
   });
   tearDown(() => tmp.deleteSync(recursive: true));
 
+  /// Abre o app a partir do que está gravado.
+  Future<void> reabrir(WidgetTester t) async {
+    final c = await t.runAsync(() => Conta.abrir(tmp, api: api));
+    await t.pumpWidget(RepaintBoundary(key: const Key('foto'), child: AppLeitura(key: UniqueKey(), conta: c!, relogio: () => hora)));
+    await ate(t, find.byType(c.token == null ? TelaEntrada : TelaEstante));
+    if (c.token == null) return;
+    e = t.widget<TelaEstante>(find.byType(TelaEstante)).estante;
+    livro = e.livros.last;
+  }
+
   Future<void> abrirApp(WidgetTester t, {Size tela = a12, bool comPdf = false}) async {
     t.view
       ..physicalSize = tela
       ..devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.runAsync(() async {
-      e = await Estante.abrir(pasta: tmp);
+      e = await Estante.abrir(Directory('${tmp.path}/pessoas/leo'));
       livro = await e.importar('a.epub', emPedacos(epub()));
       if (comPdf) livro = await e.importar('Manual do PDF.pdf', emPedacos(pdf(12)));
     });
-    await t.pumpWidget(RepaintBoundary(key: const Key('foto'), child: AppLeitura(estante: e)));
-    await passar(t, 4);
+    File('${tmp.path}/conta.json').writeAsStringSync('{"pessoa":"leo","nome":"Leo","token":"token-leo"}');
+    await reabrir(t);
   }
 
   Future<LeitorEpubState> abrirLivro(WidgetTester t) async {
@@ -112,9 +140,7 @@ void main() {
 
     // Fecha o app e abre de novo a partir do que foi gravado.
     await sair(t);
-    await t.runAsync(() async => e = await Estante.abrir(pasta: tmp));
-    await t.pumpWidget(RepaintBoundary(key: const Key('foto'), child: AppLeitura(estante: e)));
-    await passar(t, 4);
+    await reabrir(t);
     s = await abrirLivro(t);
     expect(s.posicao, p);
     await sair(t);
@@ -268,15 +294,231 @@ void main() {
     await foto(t, 'pdf_zoom');
     await sair(t);
 
-    await t.runAsync(() async => e = await Estante.abrir(pasta: tmp));
-    livro = e.livros.firstWhere((l) => l.tipo == TipoLivro.pdf);
-    await t.pumpWidget(RepaintBoundary(key: const Key('foto'), child: AppLeitura(estante: e)));
+    await reabrir(t);
     await passar(t, 4);
     s = await abrir();
     expect(s.pagina, 7);
     for (var i = 0; i < 3; i++) {
       expect(livro.vistaPdf![i], closeTo(vista[i], 0.02));
     }
+    await sair(t);
+  });
+
+  Future<void> digitar(WidgetTester t, String pin) async {
+    for (final n in pin.split('')) {
+      await t.tap(find.widgetWithText(TextButton, n));
+      await t.pump();
+    }
+    await passar(t, 6);
+  }
+
+  testWidgets('primeiro acesso, PIN errado, sair e separação entre Leo e Fran', (t) async {
+    t.view
+      ..physicalSize = a12
+      ..devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    // Livro importado na versão sem login: fica com quem entrar primeiro.
+    await t.runAsync(() async {
+      final velha = await Estante.abrir(tmp);
+      await velha.importar('a.epub', emPedacos(epub()));
+    });
+    api.convites['leo'] = 'AB23-CD45';
+    await reabrir(t);
+    await foto(t, 'entrada');
+    await t.tap(find.text('Leo'));
+    await passar(t, 6);
+    await t.tap(find.text('Primeiro acesso ou esqueci o PIN'));
+    await passar(t, 6);
+    await t.enterText(find.byType(TextField), 'ab23');
+    await t.tap(find.text('Continuar'));
+    await passar(t, 2);
+    expect(find.text('O código tem 8 letras e números.'), findsOneWidget);
+    await t.enterText(find.byType(TextField), 'ab23-cd45');
+    await foto(t, 'convite');
+    await t.tap(find.text('Continuar'));
+    await passar(t, 4);
+    await digitar(t, '4321');
+    await digitar(t, '4320');
+    expect(find.textContaining('não são iguais'), findsOneWidget);
+    await digitar(t, '4321');
+    await digitar(t, '4321');
+    await ate(t, find.text('O Livro de Teste'));
+    await foto(t, 'estante_logada');
+
+    // Sair e entrar como Fran: estante vazia, sem nada do Leo.
+    Future<void> sairDaConta(String nome) async {
+      await t.tap(find.byTooltip('Conta de $nome'));
+      await passar(t, 5);
+      await t.tap(find.text('Sair'));
+      await passar(t, 5);
+      await t.tap(find.widgetWithText(FilledButton, 'Sair'));
+      await ate(t, find.text('Quem vai ler?'));
+    }
+
+    await sairDaConta('Leo');
+    await t.tap(find.text('Fran'));
+    await passar(t, 6);
+    await digitar(t, '0000');
+    expect(find.text('PIN errado. Restam 4 tentativas.'), findsOneWidget);
+    await foto(t, 'pin_errado');
+    api.online = false;
+    await digitar(t, '5678');
+    expect(find.textContaining('Confira a internet'), findsOneWidget);
+    api.online = true;
+    await digitar(t, '5678');
+    await ate(t, find.text('Sua estante está vazia'));
+    await sairDaConta('Fran');
+    await t.tap(find.text('Leo'));
+    await passar(t, 6);
+    await digitar(t, '4321');
+    await ate(t, find.text('O Livro de Teste'));
+    await sair(t);
+  });
+
+  testWidgets('trocar o PIN; acesso cancelado volta para a entrada sem perder nada', (t) async {
+    await abrirApp(t);
+    Future<void> abrirTroca() async {
+      await t.tap(find.byTooltip('Conta de Leo'));
+      await passar(t, 5);
+      await t.tap(find.text('Trocar PIN'));
+      await passar(t, 6);
+    }
+
+    await abrirTroca();
+    await digitar(t, '9999');
+    await digitar(t, '2222');
+    await digitar(t, '2222');
+    expect(find.text('PIN errado. Restam 4 tentativas.'), findsOneWidget);
+    await digitar(t, '1234');
+    await digitar(t, '2222');
+    await digitar(t, '2222');
+    await passar(t, 4);
+    expect(api.pins['leo'], '2222');
+    expect(find.textContaining('PIN trocado'), findsOneWidget);
+
+    // O PIN foi redefinido em outro lugar enquanto a pessoa lia.
+    await abrirLivro(t);
+    api.tokens.clear();
+    hora = hora.add(const Duration(minutes: 2));
+    await t.tapAt(const Offset(180, 400));
+    await passar(t, 4);
+    await t.tap(find.byTooltip('Voltar à estante'));
+    await ate(t, find.text('Quem vai ler?'));
+    expect(find.textContaining('Entre de novo'), findsOneWidget);
+    await t.tap(find.text('Leo'));
+    await passar(t, 6);
+    await digitar(t, '2222');
+    await ate(t, find.byType(TelaEstante));
+    expect(api.sessoes['leo']!.values.single['segundos'], 120);
+    await sair(t);
+  });
+
+  testWidgets('ler registra minutos e páginas; pulo e folheada não contam; progresso mostra', (t) async {
+    await abrirApp(t);
+    api.online = false;
+    final s = await abrirLivro(t);
+    // Lê 3 telas, 1 minuto em cada.
+    var fimLido = 0;
+    for (var i = 0; i < 3; i++) {
+      hora = hora.add(const Duration(minutes: 1));
+      await t.tapAt(const Offset(340, 400));
+      await passar(t, 2);
+      fimLido = s.posicao;
+    }
+    // Folheia 2 telas depressa.
+    for (var i = 0; i < 2; i++) {
+      hora = hora.add(const Duration(seconds: 1));
+      await t.tapAt(const Offset(340, 400));
+      await passar(t, 2);
+    }
+    // Pula pelo sumário e lê 2 minutos lá.
+    await t.tapAt(const Offset(180, 400));
+    await passar(t, 3);
+    await t.tap(find.byTooltip('Sumário'));
+    await passar(t, 6);
+    await t.tap(find.text('Capítulo três'));
+    await passar(t, 8);
+    final cap3 = s.posicao;
+    hora = hora.add(const Duration(minutes: 2));
+
+    // Troca a letra: a posição e o que já foi lido não mudam.
+    e.ajustes.tamanho = 26;
+    await t.tapAt(const Offset(180, 400));
+    await passar(t, 8);
+    await t.tap(find.byTooltip('Voltar à estante'));
+    await passar(t, 8);
+
+    final lido = e.registro.lidoDe(livro.id);
+    expect(lido.first, [0, fimLido]);
+    expect(lido.length, 2);
+    expect(lido.last.first, cap3);
+    final hoje = e.registro.resumo().hoje;
+    expect(hoje.segundos, 5 * 60 + 2);
+    expect(hoje.paginas, closeTo((fimLido + lido.last[1] - cap3) / 1500, 0.001));
+    expect(livro.terminadoEm, isNull);
+
+    // Sem internet tudo aparece; com internet, sincroniza sem mudar os números.
+    expect(find.textContaining('de 30 min hoje'), findsOneWidget);
+    await t.tap(find.textContaining('de 30 min hoje'));
+    await passar(t, 8);
+    expect(find.text('Guardado no aparelho, falta sincronizar', skipOffstage: false), findsOneWidget);
+    expect(find.text('Faltam 25 min  ·  ${hoje.paginas.round()} páginas'), findsOneWidget);
+    api.online = true;
+    await t.tap(find.text('Mudar meta'));
+    await passar(t, 5);
+    await t.tap(find.text('45'));
+    await t.pump();
+    await foto(t, 'meta');
+    await t.tap(find.text('Salvar'));
+    await passar(t, 8);
+    expect(api.metas['leo'], 45);
+    expect(e.registro.pendente, isFalse);
+    expect(e.registro.resumo().hoje.segundos, 302);
+    expect(e.registro.resumo().hoje.paginas, closeTo(hoje.paginas, 0.001));
+    await foto(t, 'progresso_vazio');
+    await sair(t);
+  });
+
+  testWidgets('tela de progresso com semana cheia', (t) async {
+    api.livros['leo'] = {
+      'x': {'id': 'x', 'titulo': 'Neuromancer', 'autor': 'William Gibson', 'tipo': 'epub', 'lido': <dynamic>[], 'terminado_em': '2027-01-11 21:10:00'},
+      'y': {'id': 'y', 'titulo': 'Androides sonham com ovelhas elétricas?', 'autor': 'Philip K. Dick', 'tipo': 'epub', 'lido': <dynamic>[], 'terminado_em': '2026-12-20 08:00:00'},
+    };
+    void dia(String d, int min, double pag) => api.sessoes['leo']![d] = {'inicio': '$d 10:00:00', 'segundos': min * 60, 'paginas': pag};
+    dia('2027-01-04', 90, 60);
+    dia('2027-01-11', 34, 21);
+    dia('2027-01-12', 48, 30);
+    dia('2027-01-13', 22, 14);
+    await abrirApp(t);
+    await foto(t, 'estante_semana');
+    await t.tap(find.textContaining('de 30 min hoje'));
+    await passar(t, 8);
+    expect(find.text('3 dias'), findsOneWidget);
+    expect(find.text('Faltam 8 min  ·  14 páginas'), findsOneWidget);
+    expect(find.text('1 h 44  ·  65 páginas'), findsOneWidget);
+    expect(find.text('3 h 14'), findsOneWidget);
+    await foto(t, 'progresso');
+    await t.drag(find.byType(ListView), const Offset(0, -400));
+    await passar(t, 4);
+    await foto(t, 'progresso_fim');
+    await sair(t);
+  });
+
+  testWidgets('marcar como terminado pela estante', (t) async {
+    await abrirApp(t);
+    Future<void> escolher(String o) async {
+      await t.longPress(find.text('O Livro de Teste').last);
+      await passar(t, 5);
+      await t.tap(find.text(o));
+      await passar(t, 6);
+    }
+
+    await escolher('Marcar como terminado');
+    expect(find.text('Terminado'), findsOneWidget);
+    expect(api.livros['leo']![livro.id]!['terminado_em'], isNotNull);
+    await escolher('Desmarcar como terminado');
+    expect(livro.terminadoEm, isNull);
+    expect(api.livros['leo']![livro.id]!['terminado_em'], isNull);
     await sair(t);
   });
 }

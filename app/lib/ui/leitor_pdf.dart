@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pdfrx/pdfrx.dart';
 
+import '../dados/cronometro.dart';
 import '../dados/estante.dart';
 import 'barras.dart';
 import 'tela_acesa.dart';
@@ -28,19 +29,13 @@ class LeitorPdfState extends State<LeitorPdf> with WidgetsBindingObserver, TelaA
   Size? _tela;
 
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
     if (state != AppLifecycleState.resumed) unawaited(widget.estante.salvarAgora());
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     if (_pronto) controle.removeListener(_moveu);
     unawaited(widget.estante.salvarAgora());
     super.dispose();
@@ -55,6 +50,7 @@ class LeitorPdfState extends State<LeitorPdf> with WidgetsBindingObserver, TelaA
     if (!mounted) return;
     _tela = c.viewSize;
     _pronto = true;
+    cronometro = Cronometro(widget.estante, l);
     c.addListener(_moveu);
     _moveu();
   }
@@ -82,6 +78,7 @@ class LeitorPdfState extends State<LeitorPdf> with WidgetsBindingObserver, TelaA
       ..progresso = n / l.total
       ..vistaPdf = [(c.dx - r.left) / r.width, (c.dy - r.top) / r.height, controle.currentZoom * r.width / controle.viewSize.width];
     widget.estante.salvarEmBreve();
+    cronometro?.mostrou(n - 1, n, n);
     if (n != pagina) setState(() => pagina = n);
   }
 

@@ -13,7 +13,7 @@ void main() {
   tearDown(() => tmp.deleteSync(recursive: true));
 
   test('importa, guarda e reabre no mesmo ponto', () async {
-    var e = await Estante.abrir(pasta: tmp);
+    var e = await Estante.abrir(tmp);
     final l = await e.importar('arquivo.epub', emPedacos(arquivo));
     expect((l.titulo, l.autor, l.tipo), ('O Livro de Teste', 'Ana Souza', TipoLivro.epub));
     expect(e.arquivoDe(l).readAsBytesSync(), arquivo);
@@ -23,15 +23,15 @@ void main() {
     e.ajustes
       ..tamanho = 25
       ..tema = TemaLeitura.escuro;
-    await e.salvar();
+    await e.salvarAgora();
 
-    e = await Estante.abrir(pasta: tmp);
+    e = await Estante.abrir(tmp);
     expect((e.livros.single.pos, e.livros.single.progresso), (4321, 0.4));
     expect((e.ajustes.tamanho, e.ajustes.tema), (25, TemaLeitura.escuro));
   });
 
   test('mesmo arquivo não entra duas vezes e arquivo ruim não deixa restos', () async {
-    final e = await Estante.abrir(pasta: tmp);
+    final e = await Estante.abrir(tmp);
     await e.importar('a.epub', emPedacos(arquivo));
     await expectLater(e.importar('b.epub', emPedacos(arquivo)), throwsA(isA<ErroLivro>()));
     await expectLater(e.importar('foto.jpg', emPedacos(png)), throwsA(isA<ErroLivro>()));
@@ -42,7 +42,7 @@ void main() {
   });
 
   test('índice de versão antiga é refeito', () async {
-    final e = await Estante.abrir(pasta: tmp);
+    final e = await Estante.abrir(tmp);
     final l = await e.importar('a.epub', emPedacos(arquivo));
     File('${e.pastaDe(l.id).path}/indice.json').writeAsStringSync('{"versao":0}');
     expect((await e.indiceDe(l)).total, l.total);
