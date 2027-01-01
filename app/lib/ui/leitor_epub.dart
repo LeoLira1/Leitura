@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../dados/cronometro.dart';
 import '../dados/estante.dart';
+import '../dados/marcacao.dart';
 import '../epub/modelo.dart';
 import '../epub/paginador.dart';
+import 'barra_texto.dart';
 import 'barras.dart';
 import 'tela_acesa.dart';
 import 'tela_sumario.dart';
@@ -49,6 +52,7 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
   @override
   void initState() {
     super.initState();
+    widget.estante.registro.addListener(_marcacoesMudaram);
     unawaited(_abrir());
   }
 
@@ -76,6 +80,8 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
 
   @override
   void dispose() {
+    widget.estante.registro.removeListener(_marcacoesMudaram);
+    _virarSozinho?.cancel();
     _geracao++;
     for (final s in [..._prontas.values, ?_anterior?.secao]) {
       s.descartar();
@@ -150,13 +156,23 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
   /// Primeira coluna da tela atual.
   int _inicioDaTela(SecaoPaginada s) => s.colunaDe(posicao) ~/ _porTela * _porTela;
 
-  void _irPara(int pos) {
+  /// Com [selecionando], a seleção continua na página nova.
+  void _irPara(int pos, {bool selecionando = false}) {
     final i = _indice!;
     posicao = pos.clamp(0, i.total - 1);
-    _limparSelecao();
+    if (!selecionando) _limparSelecao();
     final n = i.secaoDe(posicao);
+    // O texto selecionado vem das partes prontas: as da seleção ficam.
+    final s = _selecao;
+    final de = s == null ? n : min(n, i.secaoDe(s.$1)), ate = s == null ? n : max(n, i.secaoDe(s.$2 - 1));
     _soltarAnterior();
-    _soltar(_prontas.keys.where((k) => (k - n).abs() > 1).toList());
+    _soltar(_prontas.keys.where((k) => k < de - 1 || k > ate + 1).toList());
+    final nova = _prontas[n];
+    if (selecionando && s != null && nova != null) {
+      // O dedo está além do texto: a página nova já entra selecionada, e a alça continua debaixo do dedo.
+      final fim = nova.colunas[min(_inicioDaTela(nova) + _porTela, nova.colunas.length) - 1].fim;
+      _selecao = posicao >= s.$2 ? (s.$1, fim) : (min(s.$1, posicao), s.$2);
+    }
     setState(() {});
   }
 
@@ -183,7 +199,7 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
     scheduleMicrotask(() => cronometro?.mostrou(ini, fim, pos));
   }
 
-  Future<void> virar(int sentido) async {
+  Future<void> virar(int sentido, {bool selecionando = false}) async {
     final i = _indice;
     if (i == null || _virando || _estilo == null) return;
     _virando = true;
@@ -193,13 +209,15 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
       if (s == null || !mounted) return;
       final alvo = _inicioDaTela(s) + sentido * _porTela;
       if (alvo >= 0 && alvo < s.colunas.length) {
-        _irPara(s.colunas[alvo].ini);
+        _irPara(s.colunas[alvo].ini, selecionando: selecionando);
       } else if (sentido > 0 && n + 1 < i.secoes.length) {
-        _irPara(i.secoes[n + 1].ini);
+        // Selecionando, a tela não pode ficar vazia nem por um instante: a alça sumiria debaixo do dedo.
+        if (selecionando && (await _preparar(n + 1) == null || !mounted)) return;
+        _irPara(i.secoes[n + 1].ini, selecionando: selecionando);
       } else if (sentido < 0 && n > 0) {
         final a = await _preparar(n - 1);
         if (a == null || !mounted) return;
-        _irPara(a.colunas[(a.colunas.length - 1) ~/ _porTela * _porTela].ini);
+        _irPara(a.colunas[(a.colunas.length - 1) ~/ _porTela * _porTela].ini, selecionando: selecionando);
       }
     } finally {
       _virando = false;
@@ -208,7 +226,7 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
 
   // ── Seleção de texto ─────────────────────────────────────────────────────
 
-  /// Trecho marcado, em posições do livro. Vale só para a página que está na tela.
+  /// Trecho selecionado, em posições do livro. Pode começar ou terminar fora da página que está na tela.
   (int, int)? _selecao;
   (int, int)? _palavraInicial;
   bool _arrastando = false;
@@ -219,8 +237,11 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
   /// Colunas na tela e onde cada uma começa.
   List<(Coluna, Offset)> _naTela = const [];
 
+  /// Colunas prontas, na ordem do livro: a seleção pode passar de uma página para outra.
+  Iterable<Coluna> get _colunasProntas => (_prontas.keys.toList()..sort()).expand((n) => _prontas[n]!.colunas);
+
   @visibleForTesting
-  String get textoSelecionado => _selecao == null ? '' : textoEntre(_naTela.map((c) => c.$1), _selecao!.$1, _selecao!.$2);
+  String get textoSelecionado => _selecao == null ? '' : textoEntre(_colunasProntas, _selecao!.$1, _selecao!.$2);
 
   /// Coluna mais perto do ponto e o ponto dentro dela.
   (Coluna, Offset)? _colunaEm(Offset p) {
@@ -238,6 +259,7 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
     unawaited(HapticFeedback.selectionClick());
     setState(() {
       _barras = false;
+      _tocada = null;
       _palavraInicial = _selecao = w;
       _arrastando = true;
     });
@@ -248,7 +270,50 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
     final c = _colunaEm(p);
     final w = c?.$1.palavraEm(c.$2);
     if (a == null || w == null) return;
-    setState(() => _selecao = (min(a.$1, w.$1), max(a.$2, w.$2)));
+    final alem = _alemDoTexto(p);
+    setState(() => _selecao = switch (alem) {
+          1 => (a.$1, max(a.$2, _naTela.last.$1.fim)),
+          -1 => (min(a.$1, _naTela.first.$1.ini), a.$2),
+          _ => (min(a.$1, w.$1), max(a.$2, w.$2)),
+        });
+    _seguirParaPagina(alem, () => _estender(p));
+  }
+
+  // Seleção que passa da página: com o dedo além do texto por um instante, a página vira e a seleção continua.
+  Timer? _virarSozinho;
+
+  /// Depois de virar, o dedo precisa voltar ao texto antes de virar outra vez.
+  bool _jaVirou = false;
+
+  /// 1 = abaixo da última linha da tela, -1 = acima da primeira, 0 = no texto.
+  int _alemDoTexto(Offset p) {
+    if (_naTela.isEmpty) return 0;
+    final (ultima, ou) = _naTela.last;
+    final (primeira, op) = _naTela.first;
+    final fim = ultima.alturaTexto, ini = primeira.alturaTexto;
+    if (fim != null && p.dx >= ou.dx && p.dy > ou.dy + fim.$2) return 1;
+    if (ini != null && (_naTela.length == 1 || p.dx < ou.dx) && p.dy < op.dy + ini.$1) return -1;
+    return 0;
+  }
+
+  void _seguirParaPagina(int alem, VoidCallback depois) {
+    if (alem == 0) _jaVirou = false;
+    if (alem == 0 || _jaVirou) {
+      _virarSozinho?.cancel();
+      _virarSozinho = null;
+      return;
+    }
+    _virarSozinho ??= Timer(const Duration(milliseconds: 600), () async {
+      _jaVirou = true;
+      final antes = posicao;
+      await virar(alem, selecionando: true);
+      _virarSozinho = null;
+      if (!mounted || posicao == antes) return;
+      // As colunas da tela só mudam no próximo desenho.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _arrastando) depois();
+      });
+    });
   }
 
   void _moverAlca(bool inicio, Offset p) {
@@ -256,30 +321,127 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
     final c = _colunaEm(p);
     final pos = c?.$1.posicaoEm(c.$2);
     if (s == null || pos == null) return;
+    var alem = _alemDoTexto(p);
+    // A alça do começo só volta páginas; a do fim só avança.
+    if (alem == (inicio ? 1 : -1)) alem = 0;
+    final alvo = switch (alem) { 1 => _naTela.last.$1.fim, -1 => _naTela.first.$1.ini, _ => pos };
     setState(() {
       _arrastando = true;
-      _selecao = inicio ? (min(pos, s.$2 - 1), s.$2) : (s.$1, max(pos, s.$1 + 1));
+      _selecao = inicio ? (min(alvo, s.$2 - 1), s.$2) : (s.$1, max(alvo, s.$1 + 1));
     });
+    _seguirParaPagina(alem, () => _moverAlca(inicio, p));
   }
 
   void _soltouSelecao() {
+    _pararDeVirar();
     _palavraInicial = null;
     if (_arrastando) setState(() => _arrastando = false);
   }
 
+  void _pararDeVirar() {
+    _virarSozinho?.cancel();
+    _virarSozinho = null;
+    _jaVirou = false;
+  }
+
   void _limparSelecao() {
+    _pararDeVirar();
+    _tocada = null;
     _selecao = _palavraInicial = null;
     _arrastando = false;
   }
 
-  /// Alças nas pontas do trecho e os botões Traduzir e Copiar.
+  // ── Marcações ────────────────────────────────────────────────────────────
+
+  late List<Marcacao> _marcacoes = widget.estante.registro.marcacoesDe(widget.livro.id);
+
+  /// Marcação em que a pessoa tocou.
+  Marcacao? _tocada;
+
+  /// Marcou, removeu ou chegou de outro aparelho.
+  void _marcacoesMudaram() {
+    final novas = widget.estante.registro.marcacoesDe(widget.livro.id);
+    if (listEquals(novas, _marcacoes)) return;
+    setState(() {
+      _marcacoes = novas;
+      if (!novas.contains(_tocada)) _tocada = null;
+    });
+  }
+
+  void _salvarMarcacao() {
+    final s = _selecao, i = _indice!;
+    if (s == null) return;
+    // Um parágrafo partido entre páginas aparece em mais de uma fatia.
+    final blocos = <Bloco>{for (final f in _colunasProntas.expand((c) => c.fatias)) ?f.bloco}.toList();
+    final e = prepararMarcacao(blocos, s.$1, s.$2);
+    if (e != null) {
+      unawaited(HapticFeedback.lightImpact());
+      final cap = i.itemAtual(e.de);
+      widget.estante.registro.marcar(
+        livroId: widget.livro.id,
+        livro: widget.livro.titulo,
+        autor: widget.livro.autor,
+        capitulo: cap < 0 ? '' : i.sumario[cap].titulo,
+        pagina: e.de ~/ caracteresPorPagina + 1,
+        escolha: e,
+      );
+    }
+    setState(_limparSelecao);
+  }
+
+  /// Marcação debaixo do dedo. Entre duas sobrepostas, a menor.
+  Marcacao? _marcacaoEm(Offset p, Size tela) {
+    final centro = Rect.fromLTRB(tela.width * 0.28, 0, tela.width * 0.72, tela.height);
+    Marcacao? r;
+    for (final m in _marcacoes) {
+      final caixas = _caixasNaTela(m.de, m.ate);
+      if (!caixas.any((c) => c.inflate(3).contains(p))) continue;
+      // Trecho de várias linhas: nas beiradas o toque continua virando a página; no meio, abre a opção.
+      if (caixas.map((c) => c.top).toSet().length >= 3 && !centro.contains(p) && caixas.any(centro.overlaps)) continue;
+      if (r == null || m.ate - m.de < r.ate - r.de) r = m;
+    }
+    return r;
+  }
+
+  List<Rect> _caixasNaTela(int de, int ate) => [
+        for (final (c, o) in _naTela)
+          for (final r in c.caixas(de, ate)) r.shift(o),
+      ];
+
+  /// Barra em cima do trecho; sem espaço, embaixo das alças; trecho da página toda, no meio.
+  Widget _barraJunto(List<Rect> caixas, Size tela, double largura, Widget barra) {
+    const altura = alturaBarraTexto;
+    final topo = caixas.map((c) => c.top).reduce(min), base = caixas.map((c) => c.bottom).reduce(max);
+    final y = topo - altura - 10 >= 8
+        ? topo - altura - 10
+        : base + 36 + altura <= tela.height
+            ? base + 36
+            : (tela.height - altura) / 2;
+    final x = ((caixas.first.left + caixas.first.right - largura) / 2).clamp(8.0, max(8.0, tela.width - largura - 8)).toDouble();
+    return Positioned(left: x, top: y, width: largura, height: altura, child: barra);
+  }
+
+  /// Alças nas pontas do trecho e os botões Traduzir, Copiar e marcar. Numa marcação tocada, só Remover.
   List<Widget> _controlesSelecao(Size tela) {
+    final t = _tocada;
+    if (t != null) {
+      final caixas = _caixasNaTela(t.de, t.ate);
+      return [
+        if (caixas.isNotEmpty)
+          _barraJunto(
+            caixas,
+            tela,
+            BarraRemover.largura,
+            BarraRemover(aoRemover: () {
+              _tocada = null;
+              widget.estante.registro.desmarcar(t);
+            }),
+          ),
+      ];
+    }
     final s = _selecao;
     if (s == null) return const [];
-    final caixas = [
-      for (final (c, o) in _naTela)
-        for (final r in c.caixas(s.$1, s.$2)) r.shift(o),
-    ];
+    final caixas = _caixasNaTela(s.$1, s.$2);
     if (caixas.isEmpty) return const [];
     final ini = caixas.first.bottomLeft, fim = caixas.last.bottomRight;
     final alturaLinha = caixas.first.height;
@@ -319,49 +481,35 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
       );
     }
 
-    final topo = caixas.map((c) => c.top).reduce(min), base = caixas.map((c) => c.bottom).reduce(max);
-    const altura = 52.0, largura = 236.0;
-    // Em cima do trecho; sem espaço, embaixo das alças; trecho da página toda, no meio.
-    final y = topo - altura - 10 >= 8
-        ? topo - altura - 10
-        : base + 36 + altura <= tela.height
-            ? base + 36
-            : (tela.height - altura) / 2;
-    final x = ((caixas.first.left + caixas.first.right - largura) / 2).clamp(8.0, max(8.0, tela.width - largura - 8)).toDouble();
     return [
-      pegador(true, ini),
-      pegador(false, fim),
+      // A ponta que ficou em outra página não tem alça aqui.
+      if (s.$1 >= _naTela.first.$1.ini) pegador(true, ini),
+      if (s.$2 <= _naTela.last.$1.fim) pegador(false, fim),
       if (!_arrastando)
-        Positioned(
-          left: x,
-          top: y,
-          width: largura,
-          height: altura,
-          child: Material(
-            color: Cores.cartao2,
-            elevation: 6,
-            borderRadius: BorderRadius.circular(14),
-            clipBehavior: Clip.antiAlias,
-            child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Expanded(
-                child: TextButton.icon(
-                  icon: const Icon(Icons.translate, size: 20),
-                  label: const Text('Traduzir'),
-                  onPressed: () => unawaited(traduzir(context, textoSelecionado)),
-                ),
+        _barraJunto(
+          caixas,
+          tela,
+          284,
+          BarraTexto(children: [
+            BotaoBarra(icone: Icons.translate, nome: 'Traduzir', aoTocar: () => unawaited(traduzir(context, textoSelecionado))),
+            BotaoBarra(
+              icone: Icons.copy,
+              nome: 'Copiar',
+              aoTocar: () {
+                unawaited(copiar(context, textoSelecionado));
+                setState(_limparSelecao);
+              },
+            ),
+            SizedBox(
+              width: 48,
+              child: IconButton(
+                tooltip: 'Salvar marcação',
+                color: Cores.ambar,
+                icon: const Icon(Icons.bookmark_border, size: 20),
+                onPressed: _salvarMarcacao,
               ),
-              Expanded(
-                child: TextButton.icon(
-                  icon: const Icon(Icons.copy, size: 20),
-                  label: const Text('Copiar'),
-                  onPressed: () {
-                    unawaited(copiar(context, textoSelecionado));
-                    setState(_limparSelecao);
-                  },
-                ),
-              ),
-            ]),
-          ),
+            ),
+          ]),
         ),
     ];
   }
@@ -395,11 +543,14 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
     );
   }
 
-  void _toque(TapUpDetails d, double largura) {
-    if (_selecao != null) {
+  void _toque(TapUpDetails d, Size tela) {
+    final largura = tela.width;
+    if (_selecao != null || _tocada != null) {
       setState(_limparSelecao);
     } else if (_barras) {
       setState(() => _barras = false);
+    } else if (_marcacaoEm(d.localPosition, tela) case final m?) {
+      setState(() => _tocada = m);
     } else if (d.localPosition.dx < largura * 0.28) {
       unawaited(virar(-1));
     } else if (d.localPosition.dx > largura * 0.72) {
@@ -443,6 +594,7 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
 
     final n = i.secaoDe(posicao);
     final s = _prontas[n];
+    final sublinhados = [for (final m in _marcacoes) (m.de, m.ate)];
     Widget colunas(SecaoPaginada s, int ini) => Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -455,6 +607,7 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
                         key: ValueKey(s.colunas[ini + k].ini),
                         selecao: _selecao,
                         corSelecao: const Color(0x66FFB454),
+                        marcacoes: sublinhados,
                       ) : null,
               ),
             ],
@@ -489,7 +642,7 @@ class LeitorEpubState extends State<LeitorEpub> with WidgetsBindingObserver, Tel
       Positioned.fill(
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTapUp: (d) => _toque(d, tela.width),
+          onTapUp: (d) => _toque(d, tela),
           onLongPressStart: (d) => _selecionarPalavra(d.localPosition),
           onLongPressMoveUpdate: (d) => _estender(d.localPosition),
           onLongPressEnd: (_) => _soltouSelecao(),

@@ -26,8 +26,16 @@ não muda o lugar. Uma página de EPUB são 1.500 caracteres; no PDF, é a pági
 - `registro.dart` guarda tudo no aparelho e faz as contas da tela de progresso, com ou sem internet.
 - `sincronizador.dart` envia o que falta. Cada sessão tem um id único: reenviar não duplica.
 - O servidor fica no Worker do [Saúde](https://github.com/LeoLira1/Saude) (`worker/src/leitura.ts`). Nenhuma senha vai no APK: cada
-  aparelho recebe um acesso próprio depois do PIN. Os arquivos dos livros nunca saem do aparelho.
+  aparelho recebe um acesso próprio depois do PIN. Os arquivos dos livros nunca saem do aparelho; só o texto que a pessoa marcar.
 - Cada pessoa tem a própria pasta no aparelho (`pessoas/leo`, `pessoas/fran`).
+
+## Marcações
+
+- Selecionar e tocar no marcador salva a palavra (até 3) ou o trecho, com a frase em volta (`marcacao.dart`). O Claude lê pelo conector
+  Saúde e explica. Tocar no sublinhado mostra "Remover".
+- No EPUB, arrastar a alça além do fim do texto vira a página e a seleção continua.
+- O lugar é a posição no texto. No EPUB, caracteres desde o começo do livro; no PDF, página × 100.000 + letra da página.
+- Ficam em `registro.json` e vão na mesma sincronização das leituras. Ao contrário do resto do livro, o texto marcado vai para o servidor.
 
 ## APK
 

@@ -118,6 +118,10 @@ class ApiFalsa extends Api {
   final sessoes = <String, Map<String, Map<String, dynamic>>>{'leo': {}, 'fran': {}};
   final chamadas = <String>[];
 
+  /// Inclusive as removidas, que ficam com 'removida'.
+  final marcacoes = <String, Map<String, Map<String, dynamic>>>{'leo': {}, 'fran': {}};
+  List<Map<String, dynamic>> ativas(String p) => [for (final m in marcacoes[p]!.values) if (m['removida'] != true) m];
+
   /// Enquanto existir, o servidor espera antes de responder.
   Completer<void>? demora;
 
@@ -175,6 +179,14 @@ class ApiFalsa extends Api {
       };
       l['lido'] = depois;
     }
+    for (final id in j['marcacoes_removidas'] as List) {
+      marcacoes[dono]![id]?['removida'] = true;
+    }
+    for (final m in (j['marcacoes'] as List).cast<Map<String, dynamic>>()) {
+      final lugar = (m['livro_id'], m['inicio'], m['fim']);
+      if (ativas(dono).any((x) => (x['livro_id'], x['inicio'], x['fim']) == lugar)) continue;
+      marcacoes[dono]!.putIfAbsent(m['id'] as String, () => m);
+    }
     metas[dono] = j['meta_min'] as int? ?? metas[dono]!;
     final dias = <String, Dia>{};
     for (final s in sessoes[dono]!.values) {
@@ -186,6 +198,7 @@ class ApiFalsa extends Api {
       'dias': [for (final d in dias.entries) {'data': d.key, 'segundos': d.value.segundos, 'paginas': d.value.paginas}],
       'livros': livros[dono]!.values.toList(),
       'recusadas': <dynamic>[],
+      'marcacoes': [for (final m in ativas(dono)) {for (final c in ['id', 'livro_id', 'inicio', 'fim']) c: m[c]}],
     };
   }
 }

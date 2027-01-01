@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math';
 
 import 'estante.dart';
 import 'registro.dart';
@@ -46,9 +45,8 @@ class Cronometro {
   Duration _naPagina = Duration.zero;
 
   void _nova(DateTime inicio, int pos) {
-    final sorte = Random.secure();
     _s = Sessao(
-      id: [for (var i = 0; i < 16; i++) sorte.nextInt(256).toRadixString(16).padLeft(2, '0')].join(),
+      id: novoId(),
       livroId: livro.id,
       inicio: inicio,
       posInicial: pos,

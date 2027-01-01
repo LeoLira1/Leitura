@@ -6,7 +6,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:leitura/dados/conta.dart';
 import 'package:leitura/dados/estante.dart';
+import 'package:leitura/dados/marcacao.dart';
+import 'package:leitura/epub/paginador.dart';
 import 'package:leitura/main.dart';
+import 'package:leitura/ui/barra_texto.dart';
 import 'package:leitura/ui/leitor_epub.dart';
 import 'package:leitura/ui/leitor_pdf.dart';
 import 'package:leitura/ui/tela_entrada.dart';
@@ -250,6 +253,216 @@ void main() {
     expect((enviados.where((m) => m.method == 'Clipboard.setData').single.arguments as Map)['text'], marcado);
     expect(s.textoSelecionado, '');
     await sair(t);
+  });
+
+  group('marcações', () {
+    final vibrou = <String>[];
+    setUp(() {
+      vibrou.clear();
+      final msg = TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
+      msg.setMockMethodCallHandler(SystemChannels.platform, (m) async {
+        if (m.method == 'HapticFeedback.vibrate') vibrou.add('${m.arguments}');
+        return null;
+      });
+      addTearDown(() => msg.setMockMethodCallHandler(SystemChannels.platform, null));
+    });
+    List<Marcacao> marcadas() => e.registro.marcacoesDe(livro.id);
+    Map<String, dynamic> salva(int n) => api.marcacoes['leo']!.values.elementAt(n);
+    final salvar = find.byTooltip('Salvar marcação');
+
+    /// Texto por cima do sublinhado, lido da tela.
+    String sublinhado(WidgetTester t) {
+      final c = t.widgetList<ColunaTexto>(find.byType(ColunaTexto)).first;
+      final (de, ate) = c.marcacoes.single;
+      expect(c.coluna.sublinhado(de, ate), isNotEmpty);
+      return textoEntre([c.coluna], de, ate);
+    }
+
+    Offset meio(WidgetTester t) {
+      final f = find.byType(ColunaTexto).first;
+      final c = t.widget<ColunaTexto>(f);
+      final (de, ate) = c.marcacoes.single;
+      return t.getTopLeft(f) + c.coluna.caixas(de, ate).first.center;
+    }
+
+    testWidgets('palavra: um toque salva e sublinha; repete sem duplicar; segue a letra; reabre; remove', (t) async {
+      await abrirApp(t);
+      var s = await abrirLivro(t);
+      await t.longPressAt(const Offset(125, 82));
+      await passar(t, 3);
+      // Barra inteira na tela de 720 px, numa linha só.
+      final barra = t.getRect(find.byType(BarraTexto));
+      expect((barra.height, barra.left >= 8, barra.right <= 352), (52, true, true));
+      expect(t.getSemantics(salvar).tooltip, 'Salvar marcação');
+      await foto(t, 'barra');
+      vibrou.clear();
+      await t.tap(salvar);
+      await passar(t, 3);
+      expect(vibrou, ['HapticFeedbackType.lightImpact']);
+      expect((s.textoSelecionado, find.byType(BarraTexto).evaluate().length, find.byType(AlertDialog).evaluate().length), ('', 0, 0));
+      expect(sublinhado(t), 'negrito');
+      await foto(t, 'marcado');
+      final m = {...salva(0)}..removeWhere((k, _) => k == 'id' || k == 'livro_id' || k == 'inicio' || k == 'fim');
+      expect(m, {
+        'livro': 'O Livro de Teste', 'autor': 'Ana Souza', 'capitulo': 'Capítulo um', 'pagina': 1, 'tipo': 'palavra', //
+        'texto': 'negrito', 'contexto': 'Texto com negrito e itálico.1', 'criada_em': '2027-01-13 12:00:00',
+      });
+
+      await t.longPressAt(const Offset(125, 82));
+      await passar(t, 3);
+      await t.tap(salvar);
+      await passar(t, 3);
+      expect((marcadas().length, api.marcacoes['leo']!.length), (1, 1));
+
+      // Letra maior: continua na mesma palavra.
+      await t.tapAt(const Offset(180, 600));
+      await passar(t, 3);
+      await t.tap(find.byTooltip('Letra e cores'));
+      await passar(t, 4);
+      for (var i = 0; i < 7; i++) {
+        await t.tap(find.byTooltip('Aumentar tamanho da letra'));
+        await passar(t, 2);
+      }
+      await t.tapAt(const Offset(180, 20));
+      await passar(t, 6);
+      expect(sublinhado(t), 'negrito');
+      await foto(t, 'marcado_letra_grande');
+      await sair(t);
+      await reabrir(t);
+      s = await abrirLivro(t);
+      expect(sublinhado(t), 'negrito');
+
+      // Tocar no sublinhado mostra só Remover.
+      await t.tapAt(meio(t));
+      await passar(t, 3);
+      expect(find.byType(BarraTexto), findsOneWidget);
+      expect((find.text('Remover').evaluate().length, find.text('Traduzir').evaluate().length, s.posicao), (1, 0, 0));
+      await foto(t, 'remover');
+      await t.tapAt(const Offset(180, 650)); // fora: só fecha
+      await passar(t, 2);
+      expect((find.text('Remover').evaluate().length, marcadas().length), (0, 1));
+      await t.tapAt(meio(t));
+      await passar(t, 3);
+      await t.tap(find.text('Remover'));
+      await passar(t, 4);
+      expect((marcadas().length, api.ativas('leo').length, find.byType(BarraTexto).evaluate().length), (0, 0, 0));
+      await sair(t);
+    });
+
+    testWidgets('letra do celular aumentada não quebra a barra', (t) async {
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await abrirApp(t);
+      await abrirLivro(t);
+      await t.longPressAt(const Offset(125, 82));
+      await passar(t, 3);
+      expect(t.takeException(), isNull);
+      expect(t.getSize(find.byType(BarraTexto)), const Size(284, 52));
+      expect(t.getRect(find.text('Traduzir')).height, lessThan(52));
+      await foto(t, 'barra_letra_dobro');
+      await sair(t);
+    });
+
+    testWidgets('trecho entre parágrafos e sem internet; envia quando a conexão volta', (t) async {
+      await abrirApp(t);
+      final s = await abrirLivro(t);
+      api.online = false;
+      final g = await t.startGesture(const Offset(32, 236));
+      await t.pump(const Duration(milliseconds: 700));
+      await g.moveTo(const Offset(200, 264));
+      await t.pump();
+      await g.moveTo(const Offset(200, 420));
+      await t.pump();
+      await g.up();
+      await passar(t, 3);
+      final texto = s.textoSelecionado;
+      await t.tap(salvar);
+      await passar(t, 3);
+      expect((marcadas().length, e.registro.pendente, api.marcacoes['leo']!.length), (1, true, 0));
+      expect(sublinhado(t), texto);
+      await foto(t, 'trecho');
+      api.online = true;
+      // O aviso de volta ao app é o mesmo que envia as leituras.
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await passar(t, 6);
+      expect((api.marcacoes['leo']!.length, salva(0)['tipo'], salva(0)['texto']), (1, 'trecho', texto));
+      await sair(t);
+    });
+
+    testWidgets('arrastar a alça além do fim vira a página e o trecho continua', (t) async {
+      await abrirApp(t);
+      final s = await abrirLivro(t);
+      await t.longPressAt(const Offset(60, 700));
+      await passar(t, 3);
+      final inicio = s.textoSelecionado;
+      expect(inicio, isNotEmpty);
+      final g = await t.startGesture(t.getCenter(find.byKey(const ValueKey('alca_fim'))));
+      await g.moveBy(const Offset(5, 5));
+      await t.pump();
+      await g.moveTo(const Offset(200, 798));
+      await t.pump();
+      for (var i = 0; i < 12 && s.posicao == 0; i++) {
+        await passar(t, 1);
+      }
+      await passar(t, 3);
+      final segunda = s.posicao;
+      expect(segunda, greaterThan(0));
+      // Parado no fim não sai virando o livro inteiro.
+      await passar(t, 12);
+      expect(s.posicao, segunda);
+      await g.moveTo(const Offset(200, 200));
+      await t.pump();
+      await g.up();
+      await passar(t, 3);
+      final texto = s.textoSelecionado;
+      expect(texto, startsWith(inicio));
+      expect(find.byKey(const ValueKey('alca_inicio')), findsNothing);
+      await foto(t, 'duas_paginas');
+      await t.tap(salvar);
+      await passar(t, 3);
+      final m = marcadas().single;
+      expect((m.de < segunda, m.ate > segunda, salva(0)['texto']), (true, true, texto));
+      // Sublinhado nas duas páginas.
+      for (final p in [0, 1]) {
+        final c = t.widget<ColunaTexto>(find.byType(ColunaTexto).first);
+        expect(c.coluna.sublinhado(m.de, m.ate), isNotEmpty, reason: 'página $p');
+        await s.virar(-1);
+        await passar(t, 3);
+      }
+      await sair(t);
+    });
+
+    testWidgets('PDF: salva, sublinha, reabre e remove', (t) async {
+      await abrirApp(t, comPdf: true);
+      Future<void> abrir() async {
+        await t.tap(find.text('Manual do PDF').last);
+        await passar(t, 25);
+      }
+
+      await abrir();
+      await t.longPressAt(const Offset(120, 255));
+      await passar(t, 10);
+      expect((find.text('Traduzir').evaluate().length, find.text('Copiar').evaluate().length), (1, 1));
+      final icone = t.getRect(salvar), copiar = t.getRect(find.text('Copiar'));
+      expect((icone.left > copiar.right, icone.right <= 360, (icone.center.dy - copiar.center.dy).abs() < 3), (true, true, true));
+      await foto(t, 'pdf_barra');
+      await t.tap(salvar);
+      await passar(t, 10);
+      expect(salvar, findsNothing);
+      expect((salva(0)['texto'], salva(0)['pagina'], salva(0)['tipo']), ('Pagina', 1, 'palavra'));
+      expect(salva(0)['contexto'], 'Pagina 1');
+      await foto(t, 'pdf_marcado');
+      await sair(t);
+      await reabrir(t);
+      await abrir();
+      await t.tapAt(const Offset(120, 255));
+      await passar(t, 8);
+      await foto(t, 'pdf_remover');
+      await t.tap(find.text('Remover'));
+      await passar(t, 8);
+      expect((marcadas().length, api.ativas('leo').length, find.text('Remover').evaluate().length), (0, 0, 0));
+      await sair(t);
+    });
   });
 
   testWidgets('PDF: capa, ir para a página, zoom e reabrir no mesmo trecho', (t) async {

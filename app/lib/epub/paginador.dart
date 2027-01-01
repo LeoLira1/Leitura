@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:ui' show BoxHeightStyle;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
 import 'modelo.dart';
@@ -95,6 +96,37 @@ class Coluna {
           if (f.pintor != null)
             for (final c in _caixasDe(f, de, ate)) c.shift(Offset(f.x, f.y - f.topo)),
       ];
+
+  /// Sublinhado do trecho [de, ate), uma linha reta por linha de texto: começo de cada uma e largura.
+  List<(Offset, double)> sublinhado(int de, int ate) {
+    final r = <(Offset, double)>[];
+    for (final f in fatias) {
+      final p = f.pintor;
+      if (p == null) continue;
+      final linhas = <int, (double, double)>{};
+      final caixas = _caixasDe(f, de, ate);
+      if (caixas.isEmpty) continue;
+      // Linhas todas da mesma altura (strut forçado).
+      final m = p.computeLineMetrics();
+      final h = p.height / m.length;
+      for (final c in caixas) {
+        linhas.update(c.center.dy ~/ h, (l) => (min(l.$1, c.left), max(l.$2, c.right)), ifAbsent: () => (c.left, c.right));
+      }
+      final abaixo = m.first.baseline + (p.text!.style!.fontSize! * 0.16);
+      for (final l in linhas.entries) {
+        // O espaço do fim da linha passa da margem.
+        final (esq, dir) = (l.value.$1, min(l.value.$2, p.width));
+        if (dir > esq) r.add((Offset(f.x + esq, f.y - f.topo + l.key * h + abaixo), dir - esq));
+      }
+    }
+    return r;
+  }
+
+  /// Onde o texto começa e termina na coluna, de cima para baixo. Null se só tem imagem.
+  (double, double)? get alturaTexto {
+    final t = fatias.where((f) => f.pintor != null);
+    return t.isEmpty ? null : (t.first.y, t.last.y + t.last.altura);
+  }
 
   static Iterable<Rect> _caixasDe(Fatia f, int de, int ate) {
     final a = max(f.ini, de - f.bloco!.ini), b = min(f.fim, ate - f.bloco!.ini);
@@ -276,20 +308,26 @@ List<TextSpan> _spans(Bloco b, double tam) {
   return r;
 }
 
+/// Sublinhado das marcações: visível nos três papéis sem chamar atenção.
+const corSublinhado = Color(0xB3E08A1E);
+
 /// Desenha uma coluna já dividida.
 class ColunaTexto extends StatelessWidget {
-  const ColunaTexto(this.coluna, {super.key, this.selecao, this.corSelecao = Colors.transparent});
+  const ColunaTexto(this.coluna, {super.key, this.selecao, this.corSelecao = Colors.transparent, this.marcacoes = const []});
   final Coluna coluna;
 
   /// Trecho marcado, em posições do livro.
   final (int, int)? selecao;
   final Color corSelecao;
 
+  /// Trechos sublinhados, em posições do livro.
+  final List<(int, int)> marcacoes;
+
   @override
   Widget build(BuildContext context) => Semantics(
         label: coluna.texto.toString(),
         child: Stack(children: [
-          Positioned.fill(child: CustomPaint(painter: _PintorColuna(coluna, selecao, corSelecao))),
+          Positioned.fill(child: CustomPaint(painter: _PintorColuna(coluna, selecao, corSelecao, marcacoes))),
           for (final f in coluna.fatias)
             if (f.imagem != null)
               Positioned(
@@ -309,10 +347,11 @@ class ColunaTexto extends StatelessWidget {
 }
 
 class _PintorColuna extends CustomPainter {
-  _PintorColuna(this.coluna, this.selecao, this.corSelecao);
+  _PintorColuna(this.coluna, this.selecao, this.corSelecao, this.marcacoes);
   final Coluna coluna;
   final (int, int)? selecao;
   final Color corSelecao;
+  final List<(int, int)> marcacoes;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -331,8 +370,16 @@ class _PintorColuna extends CustomPainter {
       p.paint(canvas, Offset(f.x, f.y - f.topo));
       canvas.restore();
     }
+    final traco = Paint()
+      ..color = corSublinhado
+      ..strokeWidth = 1.2;
+    for (final m in marcacoes) {
+      for (final (o, largura) in coluna.sublinhado(m.$1, m.$2)) {
+        canvas.drawLine(o, o.translate(largura, 0), traco);
+      }
+    }
   }
 
   @override
-  bool shouldRepaint(_PintorColuna o) => o.coluna != coluna || o.selecao != selecao || o.corSelecao != corSelecao;
+  bool shouldRepaint(_PintorColuna o) => o.coluna != coluna || o.selecao != selecao || o.corSelecao != corSelecao || !listEquals(o.marcacoes, marcacoes);
 }
