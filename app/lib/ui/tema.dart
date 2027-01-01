@@ -57,4 +57,7 @@ ThemeData temaApp() => ThemeData(
       TemaLeitura.escuro => (papel: const Color(0xFF111316), tinta: const Color(0xFFC9CDD3), apagado: const Color(0xFF868E99), nome: 'Escuro'),
     };
 
+/// Número da build, colocado pelo GitHub Actions.
+const versaoApp = 'Versão ${String.fromEnvironment('BUILD', defaultValue: 'de teste')}';
+
 String porcento(double p) => p >= 1 ? '100%' : '${(p * 100).floor()}%';

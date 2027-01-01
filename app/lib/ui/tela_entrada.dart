@@ -52,6 +52,8 @@ class TelaEntrada extends StatelessWidget {
                         ),
                       ),
                     ),
+                  const SizedBox(height: 12),
+                  const Text(versaoApp, textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Cores.suave)),
                 ]),
               ),
             ),

@@ -22,10 +22,25 @@ class MainActivity : FlutterActivity() {
                     }
                     resposta.success(null)
                 }
+                "livroPedido" -> resposta.success(livroPedido())
                 "traduzir" -> resposta.success(traduzir(chamada.arguments as String))
                 else -> resposta.notImplemented()
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
+    /** Livro pedido pelo cartão do app Saúde. Vale uma vez; reabrir pelos recentes não repete o pedido. */
+    private fun livroPedido(): String? {
+        val i = intent ?: return null
+        if (i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
+        val livro = i.getStringExtra("livro")
+        i.removeExtra("livro")
+        return livro
     }
 
     /** Abre a janelinha do Google Tradutor por cima do livro; sem o app, abre o site. */

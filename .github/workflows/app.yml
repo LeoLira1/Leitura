@@ -63,7 +63,7 @@ jobs:
           echo "pronta=sim" >> "$GITHUB_OUTPUT"
 
       - name: Gerar APK
-        run: flutter build apk --release --target-platform android-arm,android-arm64 --build-number=${{ github.run_number }}
+        run: flutter build apk --release --target-platform android-arm,android-arm64 --build-number=${{ github.run_number }} --dart-define=BUILD=${{ github.run_number }}
 
       - name: Publicar em Releases
         if: steps.chave.outputs.pronta == 'sim' && github.ref == 'refs/heads/main'

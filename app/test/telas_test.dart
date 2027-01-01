@@ -517,6 +517,52 @@ void main() {
     await sair(t);
   });
 
+  testWidgets('cartão do Saúde abre o livro pedido uma vez só', (t) async {
+    String? pedido;
+    const canal = MethodChannel('br.leolira.leitura/tela');
+    final msg = TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
+    msg.setMockMethodCallHandler(canal, (m) async {
+      if (m.method != 'livroPedido') return null;
+      final p = pedido;
+      pedido = null;
+      return p;
+    });
+    addTearDown(() => msg.setMockMethodCallHandler(canal, null));
+    Future<void> voltarAoApp(String? id) async {
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+      pedido = id;
+      for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+      await passar(t, 12);
+    }
+
+    await abrirApp(t, comPdf: true);
+    expect(find.byType(LeitorEpub), findsNothing);
+    final epubId = e.livros.first.id, pdfId = e.livros.last.id;
+    await voltarAoApp(epubId);
+    final aberto = t.state(find.byType(LeitorEpub));
+    // O mesmo livro continua como está; outro livro troca; livro que não está aqui mostra a estante.
+    await voltarAoApp(epubId);
+    expect(t.state(find.byType(LeitorEpub)), same(aberto));
+    await voltarAoApp(null);
+    expect(t.state(find.byType(LeitorEpub)), same(aberto));
+    await voltarAoApp(pdfId);
+    expect(find.byType(LeitorEpub), findsNothing);
+    expect(find.byType(LeitorPdf), findsOneWidget);
+    await voltarAoApp('papel-1');
+    expect(find.byType(LeitorPdf), findsNothing);
+    await sair(t);
+
+    // App fechado: abre direto no livro.
+    pedido = epubId;
+    await reabrir(t);
+    await ate(t, find.byType(LeitorEpub));
+    await sair(t);
+  });
+
   testWidgets('marcar como terminado pela estante', (t) async {
     await abrirApp(t);
     Future<void> escolher(String o) async {

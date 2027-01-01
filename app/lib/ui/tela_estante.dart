@@ -20,10 +20,10 @@ class TelaEstante extends StatefulWidget {
   final Conta conta;
   final Sincronizador sincronizador;
   @override
-  State<TelaEstante> createState() => _TelaEstanteState();
+  State<TelaEstante> createState() => TelaEstanteState();
 }
 
-class _TelaEstanteState extends State<TelaEstante> {
+class TelaEstanteState extends State<TelaEstante> {
   String? _importando;
 
   void _avisar(String t) => ScaffoldMessenger.of(context)
@@ -61,6 +61,14 @@ class _TelaEstanteState extends State<TelaEstante> {
     } else if (novos > 0) {
       _avisar(novos == 1 ? 'Livro adicionado.' : '$novos livros adicionados.');
     }
+  }
+
+  /// Abre o livro pedido de fora do app. Se ele já está aberto, fica como está; se não está aqui, mostra a estante.
+  void abrirPedido(String id) {
+    if (widget.estante.cronometro?.livro.id == id) return;
+    Navigator.popUntil(context, (r) => r.isFirst);
+    final l = widget.estante.livros.where((l) => l.id == id).firstOrNull;
+    if (l != null) unawaited(_abrir(l));
   }
 
   Future<void> _abrir(Livro l) async {
@@ -172,6 +180,7 @@ class _TelaEstanteState extends State<TelaEstante> {
                     PopupMenuItem(value: _verProgresso, child: const Text('Progresso')),
                     PopupMenuItem(value: () => unawaited(_trocarPin()), child: const Text('Trocar PIN')),
                     PopupMenuItem(value: () => unawaited(_sair()), child: const Text('Sair')),
+                    const PopupMenuItem(enabled: false, height: 36, child: Text(versaoApp, style: TextStyle(fontSize: 12, color: Cores.suave))),
                   ],
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),

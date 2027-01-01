@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'dados/conta.dart';
 import 'dados/estante.dart';
 import 'dados/sincronizador.dart';
+import 'ui/tela_acesa.dart';
 import 'ui/tela_entrada.dart';
 import 'ui/tela_estante.dart';
 import 'ui/tema.dart';
@@ -73,6 +74,7 @@ class _Casa extends StatefulWidget {
 class _CasaState extends State<_Casa> with WidgetsBindingObserver {
   Estante? _estante;
   Sincronizador? _sinc;
+  final _tela = GlobalKey<TelaEstanteState>();
 
   @override
   void initState() {
@@ -89,6 +91,20 @@ class _CasaState extends State<_Casa> with WidgetsBindingObserver {
       _sinc = Sincronizador(widget.conta, e);
     });
     _sincronizar();
+    // A estante precisa estar na tela antes de abrir um livro por cima dela.
+    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_abrirPedido()));
+  }
+
+  /// Livro tocado no cartão do app Saúde.
+  Future<void> _abrirPedido() async {
+    if (_estante == null) return;
+    String? id;
+    try {
+      id = await canalTela.invokeMethod<String>('livroPedido');
+    } catch (_) {
+      return;
+    }
+    if (id != null) _tela.currentState?.abrirPedido(id);
   }
 
   void _sincronizar() => unawaited(_sinc?.sincronizar());
@@ -96,6 +112,7 @@ class _CasaState extends State<_Casa> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Depois do leitor, que guarda a sessão neste mesmo aviso. Ao voltar, também atualiza o "hoje" na tela.
+    if (state == AppLifecycleState.resumed) unawaited(_abrirPedido());
     if (state == AppLifecycleState.paused || state == AppLifecycleState.resumed) {
       scheduleMicrotask(() {
         _estante?.mudou();
@@ -115,6 +132,6 @@ class _CasaState extends State<_Casa> with WidgetsBindingObserver {
     final e = _estante;
     return e == null
         ? const Scaffold(body: Center(child: CircularProgressIndicator()))
-        : TelaEstante(estante: e, conta: widget.conta, sincronizador: _sinc!);
+        : TelaEstante(key: _tela, estante: e, conta: widget.conta, sincronizador: _sinc!);
   }
 }
