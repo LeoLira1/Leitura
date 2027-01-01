@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-const _canal = MethodChannel('br.leolira.leitura/tela');
+const canalTela = MethodChannel('br.leolira.leitura/tela');
 
 /// Enquanto a pessoa lê, a tela não apaga; 3 minutos depois do último toque, volta a apagar sozinha.
 /// Também esconde as barras do Android durante a leitura.
@@ -15,7 +15,7 @@ mixin TelaAcesa<T extends StatefulWidget> on State<T> {
   void _definir(bool v) {
     if (_acesa == v) return;
     _acesa = v;
-    unawaited(_canal.invokeMethod<void>('manterAcesa', v).catchError((_) {}));
+    unawaited(canalTela.invokeMethod<void>('manterAcesa', v).catchError((_) {}));
   }
 
   void tocou() {

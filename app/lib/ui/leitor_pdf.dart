@@ -8,6 +8,7 @@ import '../dados/estante.dart';
 import 'barras.dart';
 import 'tela_acesa.dart';
 import 'tema.dart';
+import 'traduzir.dart';
 
 class LeitorPdf extends StatefulWidget {
   const LeitorPdf({super.key, required this.estante, required this.livro});
@@ -112,9 +113,31 @@ class LeitorPdfState extends State<LeitorPdf> with WidgetsBindingObserver, TelaA
                   initialPageNumber: widget.livro.pos.clamp(1, widget.livro.total),
                   params: PdfViewerParams(
                     backgroundColor: const Color(0xFF2A2D32),
-                    // Aparelho simples: pouca memória para páginas prontas e sem camada de seleção de texto.
+                    // Aparelho simples: pouca memória para páginas prontas.
                     maxImageBytesCachedOnMemory: 48 * 1024 * 1024,
-                    textSelectionParams: const PdfTextSelectionParams(enabled: false),
+                    customizeContextMenuItems: (p, itens) {
+                      itens.clear();
+                      final sel = p.textSelectionDelegate;
+                      if (!sel.hasSelectedText) return;
+                      itens.addAll([
+                        ContextMenuButtonItem(
+                          label: 'Traduzir',
+                          onPressed: () async {
+                            final t = await sel.getSelectedText();
+                            if (context.mounted) await traduzir(context, t);
+                          },
+                        ),
+                        if (sel.isCopyAllowed)
+                          ContextMenuButtonItem(
+                            label: 'Copiar',
+                            onPressed: () async {
+                              final t = await sel.getSelectedText();
+                              if (context.mounted) await copiar(context, t);
+                              await sel.clearTextSelection();
+                            },
+                          ),
+                      ]);
+                    },
                     // O número da página muda um instante depois do movimento, às vezes no meio do desenho.
                     onPageChanged: (_) => scheduleMicrotask(_moveu),
                     onViewerReady: (d, c) => unawaited(_aoAbrir(d, c)),

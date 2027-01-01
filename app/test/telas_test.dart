@@ -174,6 +174,58 @@ void main() {
     await sair(t);
   });
 
+  testWidgets('selecionar texto: palavra, arrastar, alça, traduzir e copiar', (t) async {
+    final enviados = <MethodCall>[];
+    final msg = TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
+    for (final c in [const MethodChannel('br.leolira.leitura/tela'), SystemChannels.platform]) {
+      msg.setMockMethodCallHandler(c, (m) async {
+        enviados.add(m);
+        return m.method == 'traduzir' ? true : null;
+      });
+      addTearDown(() => msg.setMockMethodCallHandler(c, null));
+    }
+    await abrirApp(t);
+    final s = await abrirLivro(t);
+
+    // Segurar em cima de "negrito" marca a palavra, sem virar a página.
+    await t.longPressAt(const Offset(125, 82));
+    await passar(t, 3);
+    expect(s.textoSelecionado, 'negrito');
+    expect(s.posicao, 0);
+
+    // A alça do fim estende letra por letra.
+    await t.drag(find.byKey(const ValueKey('alca_fim')), const Offset(70, 0), touchSlopX: 0, touchSlopY: 0);
+    await passar(t, 3);
+    expect(s.textoSelecionado, startsWith('negrito e i'));
+
+    // Tocar fora só limpa.
+    await t.tapAt(const Offset(340, 600));
+    await passar(t, 2);
+    expect(s.textoSelecionado, '');
+    expect(s.posicao, 0);
+
+    // Segurar e arrastar pega palavras inteiras, passando de um parágrafo para outro.
+    final g = await t.startGesture(const Offset(32, 236));
+    await t.pump(const Duration(milliseconds: 700));
+    await g.moveTo(const Offset(200, 264));
+    await t.pump();
+    await g.moveTo(const Offset(200, 320));
+    await t.pump();
+    await g.up();
+    await passar(t, 3);
+    final marcado = s.textoSelecionado;
+    expect(marcado, startsWith('Esta é a frase número 0 de um capítulo inventado'));
+    await foto(t, 'selecao');
+    await t.tap(find.text('Traduzir'));
+    await passar(t, 2);
+    expect(enviados.where((m) => m.method == 'traduzir').single.arguments, marcado);
+    await t.tap(find.text('Copiar'));
+    await passar(t, 2);
+    expect((enviados.where((m) => m.method == 'Clipboard.setData').single.arguments as Map)['text'], marcado);
+    expect(s.textoSelecionado, '');
+    await sair(t);
+  });
+
   testWidgets('PDF: capa, ir para a página, zoom e reabrir no mesmo trecho', (t) async {
     await abrirApp(t, comPdf: true);
     expect((livro.total, livro.capa), (12, 'capa.png'));
@@ -190,6 +242,16 @@ void main() {
     await t.tapAt(const Offset(180, 400));
     await passar(t, 8);
     await foto(t, 'pdf');
+    await t.tapAt(const Offset(180, 400));
+    await passar(t, 8);
+    await t.longPressAt(const Offset(120, 255));
+    await passar(t, 10);
+    await foto(t, 'pdf_selecao');
+    expect(find.text('Traduzir'), findsOneWidget);
+    await t.tap(find.text('Copiar'));
+    await passar(t, 55); // espera o aviso "Texto copiado" sair
+    await t.tapAt(const Offset(180, 600));
+    await passar(t, 8);
     await t.tap(find.text('Ir para a página'));
     await passar(t, 5);
     await t.enterText(find.byType(TextField), '99');
