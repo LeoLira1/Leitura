@@ -504,6 +504,19 @@ void main() {
     await sair(t);
   });
 
+  testWidgets('livro aberto aparece no servidor na hora e os minutos sobem durante a leitura', (t) async {
+    await abrirApp(t);
+    expect(api.livros['leo'], isEmpty);
+    await abrirLivro(t);
+    expect(api.livros['leo']!.values.single['titulo'], 'O Livro de Teste');
+    expect(api.sessoes['leo'], isEmpty);
+    hora = hora.add(const Duration(minutes: 2));
+    await t.pump(const Duration(minutes: 2));
+    await passar(t, 4);
+    expect(api.sessoes['leo']!.values.single['segundos'], 120);
+    await sair(t);
+  });
+
   testWidgets('marcar como terminado pela estante', (t) async {
     await abrirApp(t);
     Future<void> escolher(String o) async {

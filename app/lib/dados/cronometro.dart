@@ -12,8 +12,14 @@ class Cronometro {
     estante.cronometro?.encerrar();
     estante.cronometro = this;
     _nova(_contadoAte, livro.pos);
-    // Se o celular desligar de repente, perde no máximo meio minuto.
-    _timer = Timer.periodic(const Duration(seconds: 30), (_) => _guardar());
+    // O livro aberto já aparece para o Claude e nos outros aparelhos.
+    _registro.anotarLivro(livro.paraServidor());
+    _registro.pedirEnvio?.call();
+    // Se o celular desligar de repente, perde no máximo meio minuto. A cada 2 minutos, também envia.
+    _timer = Timer.periodic(const Duration(seconds: 30), (t) {
+      _guardar();
+      if (t.tick % 4 == 0 && _registro.pendente) _registro.pedirEnvio?.call();
+    });
   }
 
   static const semToque = Duration(minutes: 3);

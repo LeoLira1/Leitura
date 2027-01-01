@@ -5,7 +5,9 @@ import 'estante.dart';
 
 /// Envia o que falta e busca o que veio de outros aparelhos. Sem internet, fica para a próxima.
 class Sincronizador {
-  Sincronizador(this.conta, this.estante) : _token = conta.token!;
+  Sincronizador(this.conta, this.estante) : _token = conta.token! {
+    estante.registro.pedirEnvio = () => unawaited(sincronizar());
+  }
 
   final Conta conta;
   final Estante estante;

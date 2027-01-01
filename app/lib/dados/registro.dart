@@ -116,6 +116,9 @@ class Registro extends ChangeNotifier {
   int meta = metaPadrao;
   bool metaPendente = false;
 
+  /// Pede para sincronizar sem esperar o livro fechar.
+  void Function()? pedirEnvio;
+
   /// Ainda não confirmadas por inteiro pelo servidor.
   final sessoes = <Sessao>[];
 
